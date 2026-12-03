@@ -1,6 +1,7 @@
-import { HttpError, json } from "./contracts";
+import { HttpError, json, type Context } from "./contracts";
 import { fixtureRunner, fixtureUser, parseFixture, resolveFixture } from "./fixture";
 import { handleManual, prepareJob } from "./manual";
+import { advanceWorkflow, handleWorkflow, prepareWorkflow } from "./workflows";
 import { handleRunner } from "./runner";
 import { advanceJob, Controller, type ControllerAdapters } from "./store";
 
@@ -10,7 +11,25 @@ interface Env {
   FIXTURE_CREDENTIALS?: string;
 }
 
-const adapters: ControllerAdapters = { resolve: resolveFixture, prepare: prepareJob, advance: advanceJob };
+const adapters: ControllerAdapters = {
+  resolve: resolveFixture,
+  prepare: (ctx, target, answers) => target.kind === "job-templates" ? prepareJob(ctx, target, answers) : prepareWorkflow(ctx, target, answers),
+  advance: (launch, now) => launch.target.kind === "job-templates" ? advanceJob(launch) : advanceWorkflow(launch, now),
+};
+
+export async function expireApprovals(ctx: Context) {
+  const due = await ctx.db.prepare(
+    "SELECT id FROM ansible_launches WHERE status IN ('queued', 'running', 'awaiting-approval')" +
+    " AND EXISTS (SELECT 1 FROM json_each(state, '$.nodes') AS node" +
+    " WHERE json_extract(node.value, '$.status') = 'awaiting-approval' AND json_extract(node.value, '$.deadline') <= ?)" +
+    " ORDER BY created_at, id LIMIT 16",
+  ).bind(ctx.now).all<{ id: string }>();
+  for (const { id } of due.results) {
+    await ctx.mutateLaunch(id, "approval.expired", launch =>
+      !["cancelling", "cancelled", "reconciling"].includes(launch.status) &&
+      launch.nodes.some(node => node.status === "awaiting-approval" && node.deadline !== undefined && node.deadline <= ctx.now));
+  }
+}
 
 export function controller(env: Env, actor: string, now = Date.now()) {
   return new Controller(env.DB, actor, now, adapters);
@@ -29,7 +48,9 @@ export default {
       const internal = "/internal/ansible/v1/";
       if (pathname.startsWith(api)) {
         const actor = await fixtureUser(request, parseFixture(env.FIXTURE_CREDENTIALS));
-        const result = await handleManual(controller(env, actor), request, pathname.slice(api.length).split("/"));
+        const control = controller(env, actor);
+        const path = pathname.slice(api.length).split("/");
+        const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path);
         if (result) return result;
       }
       if (pathname.startsWith(internal)) {
@@ -43,5 +64,8 @@ export default {
       console.error(JSON.stringify({ event: "ansible.request.failed", request: crypto.randomUUID() }));
       return json({ errors: [{ status: "503", title: "Controller unavailable" }] }, 503);
     }
+  },
+  async scheduled(event, env) {
+    await expireApprovals(controller(env, "system:clock", event.scheduledTime));
   },
 } satisfies ExportedHandler<Env>;

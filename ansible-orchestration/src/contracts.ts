@@ -55,6 +55,7 @@ export interface Node {
   name: string;
   status: NodeStatus;
   job?: PinnedJob;
+  template?: { id: string; revision: number };
   timeoutMs?: number;
   deadline?: number;
   join?: "any" | "all";
@@ -104,6 +105,7 @@ export interface Context {
   require(workspace: string, capability: Capability): Promise<void>;
   resolveJob(selectors: JobSelectors): Promise<Omit<PinnedJob, "answers">>;
   getDefinition(kind: Kind, id: string, includeArchived?: boolean): Promise<Definition>;
+  getDefinitions(kind: Kind, workspace: string, ids: string[]): Promise<Definition[]>;
   listDefinitions(kind: Kind, workspace: string, page: Page): Promise<Rows<Definition>>;
   createDefinition(kind: Kind, workspace: string, attributes: Record<string, unknown>): Promise<Definition>;
   updateDefinition(definition: Definition, attributes: Record<string, unknown>): Promise<Definition>;
