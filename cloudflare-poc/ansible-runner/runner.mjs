@@ -1,0 +1,112 @@
+#!/usr/bin/env node
+import { mkdtemp, mkdir, writeFile, rm, chown, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+
+const timeout = 5000;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function controlUrl(value, allowLoopback) {
+  const url = new URL(value);
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw Error('Invalid control URL');
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowLoopback === '1' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw Error('Invalid control URL');
+  return url.origin;
+}
+async function request(base, path, token, options = {}) {
+  return fetch(base + path, { ...options, redirect: 'error', signal: AbortSignal.timeout(timeout), headers: { authorization: `Bearer ${token}`, ...options.headers } });
+}
+function requireStatus(response, status) { if (response.status !== status) throw Error('Control request failed'); }
+async function file(dir, name, contents) {
+  const path = join(dir, name);
+  await writeFile(path, contents, { mode: 0o600, flag: 'wx' });
+  return path;
+}
+function substitute(value, machines, keys) {
+  if (Array.isArray(value)) return value.map(v => substitute(v, machines, keys));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, substitute(v, machines, keys)]));
+  if (typeof value !== 'string') return value;
+  return value.replace(/\$\{terrapod:([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})\.(private_key|password|become_password)\}/g, (_, name, field) => {
+    if (!Object.hasOwn(machines, name) || typeof machines[name]?.[field] !== 'string') throw Error('Missing credential');
+    return field === 'private_key' ? keys[name] : machines[name][field];
+  });
+}
+async function giveAttemptToChild(path, uid, gid) {
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    const child = join(path, entry.name);
+    if (entry.isDirectory()) await giveAttemptToChild(child, uid, gid);
+    await chown(child, uid, gid);
+  }
+  await chown(path, uid, gid);
+}
+async function execute(base, id, token, config, secrets) {
+  const dir = await mkdtemp(join(tmpdir(), 'terrapod-configure-'));
+  let child;
+  try {
+    const machines = secrets.ansible_machine_auth ?? {}, vaults = secrets.ansible_vault_auth ?? {};
+    const keys = Object.create(null), vaultArgs = [];
+    let i = 0;
+    for (const [name, fields] of Object.entries(machines)) if (typeof fields.private_key === 'string') keys[name] = await file(dir, `key-${i++}`, fields.private_key);
+    for (const [name, fields] of Object.entries(vaults)) {
+      if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(name) || typeof fields.password !== 'string' || /[\r\n]/.test(fields.password)) throw Error('Invalid vault credential');
+      vaultArgs.push('--vault-id', `${name}@${await file(dir, `vault-${i++}`, fields.password + '\n')}`);
+    }
+    if (typeof config.playbook !== 'string' || !config.inventory || typeof config.inventory !== 'object' || Array.isArray(config.inventory)) throw Error('Invalid configuration');
+    const inventory = await file(dir, 'inventory.json', JSON.stringify(substitute(config.inventory, machines, keys)));
+    const playbook = await file(dir, 'playbook.yml', config.playbook);
+    const home = join(dir, 'home'), local = join(dir, 'local');
+    await mkdir(home, { mode: 0o700 }); await mkdir(local, { mode: 0o700 });
+    const isolate = process.env.TP_ANSIBLE_UNPRIVILEGED === '1';
+    if (isolate) {
+      if (typeof process.getuid !== 'function' || process.getuid() !== 0) throw Error('Cannot isolate Ansible');
+      await giveAttemptToChild(dir, 65534, 65534);
+    }
+    const live = async () => (await request(base, `/internal/configure/runs/${encodeURIComponent(id)}/liveness`, token)).status === 204;
+    if (!await live()) throw Error('Attempt inactive');
+    child = spawn('ansible-playbook', ['-i', inventory, ...vaultArgs, playbook], {
+      cwd: dir, detached: true, stdio: 'ignore', ...(isolate ? { uid: 65534, gid: 65534 } : {}), env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: home, ANSIBLE_HOME: home, ANSIBLE_LOCAL_TEMP: local, ANSIBLE_NOCOLOR: '1' },
+    });
+    let done = false, code = null;
+    const finished = new Promise(resolve => { child.once('error', () => { done = true; resolve(); }); child.once('exit', c => { code = c; done = true; resolve(); }); });
+    while (!done) {
+      await Promise.race([finished, pause(1000)]);
+      if (!done) {
+        let active = false; try { active = await live(); } catch { /* Fail closed on uncertainty. */ }
+        if (!active) {
+          try { process.kill(-child.pid, 'SIGTERM'); } catch {}
+          await Promise.race([finished, pause(2000)]);
+          if (!done) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} await finished; }
+          return null;
+        }
+      }
+    }
+    return code === 0 ? 'succeeded' : 'failed';
+  } finally {
+    // The leader may exit before its descendants; always invalidate its group.
+    if (child?.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+async function main() {
+  const base = controlUrl(process.env.TP_CONTROL_URL, process.env.TP_ALLOW_HTTP_LOOPBACK);
+  const claimToken = process.env.TP_CONFIGURE_RUNNER_TOKEN;
+  if (!claimToken) throw Error('Missing runner token');
+  const headers = process.env.TP_CONFIGURE_RUN_ID ? { 'x-terrapod-run': process.env.TP_CONFIGURE_RUN_ID } : {};
+  const claim = await request(base, '/internal/configure/claim', claimToken, { method: 'POST', headers });
+  if (claim.status === 204) return;
+  requireStatus(claim, 200);
+  const { id, token } = await claim.json();
+  if (typeof id !== 'string' || !id || typeof token !== 'string' || !token) throw Error('Invalid claim');
+  const prefix = `/internal/configure/runs/${encodeURIComponent(id)}`;
+  let status = 'failed';
+  try {
+    const config = await request(base, `${prefix}/config`, token); requireStatus(config, 200);
+    const secrets = await request(base, `${prefix}/secrets`, token);
+    requireStatus(secrets, 200);
+    if (secrets.headers.get('x-terrapod-secret-delivery') !== 'configure-credentials' || !/\bno-store\b/i.test(secrets.headers.get('cache-control') || '')) throw Error('Invalid secret delivery');
+    const credentials = await secrets.json();
+    if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)) throw Error('Invalid secret delivery');
+    status = await execute(base, id, token, await config.json(), credentials);
+  } catch { status = 'failed'; }
+  if (status) { const response = await request(base, `${prefix}/complete`, token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status }) }); requireStatus(response, 204); }
+}
+main().catch(() => { process.stderr.write('Configure runner failed\n'); process.exitCode = 1; });
