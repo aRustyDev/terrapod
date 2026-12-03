@@ -1,3 +1,4 @@
+import { reconcileConfigure } from "./configure-runs";
 import { DurableObject } from "cloudflare:workers";
 import { handle, sweepExpiredTransfers, type ControlEnv, type StateEvent, type Workspace } from "./control";
 import { HttpError, json, now } from "./http";
@@ -68,6 +69,7 @@ export class WorkspaceLists extends DurableObject<ControlEnv> {
         if (this.cache.size >= 256) this.cache.delete(this.cache.keys().next().value!);
         this.cache.set(key, result);
       }
+      if (env.ANSIBLE_CONFIGURE_ENABLED === "true" && result.ok && request.method === "POST" && pathname.endsWith("/configure-runs")) ctx.waitUntil(reconcileConfigure(env));
       return result;
     });
   }
@@ -158,6 +160,7 @@ export default {
   },
   async scheduled(_controller, env) {
     if (env.MAINTENANCE_MODE === "true") return;
+    await reconcileConfigure(env);
     await autoConfirmRuns(env);
     await expireDeletedWorkspaceStates(env);
     await Promise.all([expireRuns(env), relay(env), sweepExpiredTransfers(env), reapDeletedStates(env), reapConfigurationTransfers(env), reapUpstreamArtifactUploads(env), reapUpstreamArtifactTransfers(env), dispatchRuns(env), reapExpiredOperatorReservations(env), reapListenerRenewalReceipts(env),
