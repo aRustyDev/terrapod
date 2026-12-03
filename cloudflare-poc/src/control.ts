@@ -1068,7 +1068,8 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
       adapted = new Request(new URL(target, request.url), {method:"GET"});
     } else if (/^\/api\/v1\/runs\/run-[a-f0-9-]{36}\/run-events$/.test(pathname) && request.method === "GET") {
       adapted = new Request(new URL(target, request.url), {method:"GET"});
-    } else if (/^\/api\/v1\/runs\/run-[a-f0-9-]{36}\/actions\/(?:apply|cancel|discard)$/.test(pathname) && request.method === "POST" && !request.body) {
+    } else if (/^\/api\/v1\/runs\/run-[a-f0-9-]{36}\/actions\/(?:apply|cancel|discard)$/.test(pathname) && request.method === "POST" &&
+        (!request.body || request.headers.get("content-length") === "0")) {
       adapted = new Request(new URL(target, request.url), {method:"POST"});
     }
     if (adapted) return tfeRunRoutes(adapted, env, target, authorize, who.id, who.identityTokenHash);

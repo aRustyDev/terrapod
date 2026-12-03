@@ -48,10 +48,10 @@ try {
   assert.equal(queueResponse.status(), 201);
   const runID = (await queueResponse.json()).data.id;
   const runURL = workspaceURL.href + "/runs/" + runID;
-  await approver.goto(runURL + "?view=plan-log");
+  await approver.goto(runURL + "?view=plan");
   const approve = approver.getByRole("button", { name: "Confirm & Apply", exact: true });
   await expect(approve).toBeVisible({ timeout: 180_000 });
-  await expect(approver.getByText(/terraform_data\.preview/).first()).toBeVisible({ timeout: 30_000 });
+  await expect(approver.getByText(/terraform_data\.preview/).filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
   console.log("PASS run queued through the UI, deep-linked and real plan log visible");
 
   const viewer = await login("viewer");
