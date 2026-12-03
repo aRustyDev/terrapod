@@ -51,3 +51,13 @@ jobs:
           if compgen -G "test/*secret*.test.mjs" > /dev/null; then
             node --test test/*secret*.test.mjs
           fi
+      - uses: actions/setup-python@v5
+        if: hashFiles('cloudflare-poc/test/ansible-configure-delivery.test.mjs') != ''
+        with:
+          python-version: '3.14'
+      - name: Verify Ansible configure
+        if: hashFiles('cloudflare-poc/test/ansible-configure-delivery.test.mjs') != ''
+        run: |
+          sudo apt-get install -y age
+          python -m pip install ansible-core==2.22.0
+          node --test test/ansible-configure*.test.mjs
