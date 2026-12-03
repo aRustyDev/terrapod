@@ -18,6 +18,7 @@ from extract import extract
 from narrowing import config_digest, snapshot, narrowed_hosts, receipt_safe
 from inventory import (
     contained,
+    enabled_plugins,
     inventory_sources,
     identity as conn_identity,
     restrict_retry_inventory,
@@ -260,11 +261,7 @@ def execute(c):
                 "ANSIBLE_CALLBACK_PLUGINS": str(HERE / "callbacks"),
                 "TP_HOST_EVENTS_PATH": tmp + "/events.jsonl",
             }
-            env["ANSIBLE_INVENTORY_ENABLED"] = ",".join(
-                (["script"] if spec.get("inventoryScripts", False) else [])
-                + (["auto"] if spec.get("dynamicInventory", False) else [])
-                + ["yaml", "ini"]
-            )
+            env["ANSIBLE_INVENTORY_ENABLED"] = enabled_plugins(spec)
             if fixture_key:
                 env["ANSIBLE_SSH_COMMON_ARGS"] = (
                     "-o UserKnownHostsFile="

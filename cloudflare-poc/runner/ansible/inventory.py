@@ -10,6 +10,15 @@ import json
 from pathlib import Path
 
 
+def enabled_plugins(spec):
+    plugins = []
+    if spec.get("inventoryScripts"):
+        plugins.append("script")
+    if spec.get("dynamicInventory"):
+        plugins.append("auto")
+    return ",".join(plugins + ["yaml", "ini"])
+
+
 def contained(root, entry):
     root = Path(root).resolve()
     p = Path(entry)
