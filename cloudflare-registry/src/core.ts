@@ -10,6 +10,7 @@ export interface RegistryEnv {
   CACHE_ONLY?: string;
   UPSTREAM?: Fetcher;
   UPSTREAMS?: string;
+  OCI_UPSTREAMS?: string;
   BLOCK_UPSTREAM?: string;
   VERIFY?: Fetcher;
 }
