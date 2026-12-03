@@ -17,3 +17,17 @@ test("only an explicitly named fixture is deployable, with one public Worker", (
   process.env.TP_FIXTURE_PREFIX = "terrapod-poc";
   assert.throws(() => control({ mode: "fixture" }));
 });
+
+test("client compatibility uses its own hostname and has no compute or VCS binding", () => {
+  process.env.TP_FIXTURE_PREFIX = "terrapod-client-deadbeef";
+  const { worker } = control({ mode: "client-compat" });
+  assert.deepEqual(worker.domains, ["terrapod-client-deadbeef.sow.foo"]);
+  assert.equal(worker.entrypoint, "./src/client-preview.ts");
+  assert.equal(worker.workersDev, false);
+  assert.equal(worker.env.COMPUTE, undefined);
+  assert.equal(worker.env.VCS_FIXTURE, undefined);
+  assert.equal(broker({ mode: "client-compat" }).worker.workersDev, false);
+  assert.throws(() => control({ mode: "fixture" }));
+  process.env.TP_FIXTURE_PREFIX = "terrapod-poc";
+  assert.throws(() => control({ mode: "client-compat" }));
+});

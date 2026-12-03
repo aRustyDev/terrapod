@@ -3,15 +3,16 @@ import type { StateEvent } from "./src/control";
 import { fixtureStack } from "./deploy/fixture-config.ts";
 
 export default defineConfig(({ mode }) => {
-  const { prefix, origin } = fixtureStack(mode);
+  const { prefix, origin, domain } = fixtureStack(mode);
   const control = prefix + "-control";
   const outbox = prefix + "-state-outbox";
   return { worker: {
     name: control,
-    entrypoint: "./src/index.ts",
+    entrypoint: domain ? "./src/client-preview.ts" : "./src/index.ts",
     compatibilityDate: "2026-12-02",
     compatibilityFlags: ["nodejs_compat"],
-    workersDev: true,
+    workersDev: !domain,
+    ...(domain ? { domains: [domain] } : {}),
     previewUrls: false,
     observability: { enabled: true, redactQueryString: true, traces: { enabled: true } },
     exports: { StateEvents: exports.durableObject({ storage: "sqlite" }), WorkspaceLists: exports.durableObject({ storage: "sqlite" }) },
@@ -27,10 +28,12 @@ export default defineConfig(({ mode }) => {
       ARTIFACTS: bindings.r2({ name: prefix + "-artifacts" }),
       SECRET_DOCS: bindings.r2({ name: prefix + "-secrets" }),
       BROKER: bindings.worker({ worker: prefix + "-key-broker" }),
-      COMPUTE: bindings.worker({ worker: prefix + "-compute" }),
-      VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
-      VCS_FIXTURE_KEY: bindings.secret(),
-      FIXTURE_HTTP_TRANSFERS: bindings.text("true"),
+      ...(!domain ? {
+        COMPUTE: bindings.worker({ worker: prefix + "-compute" }),
+        VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
+        VCS_FIXTURE_KEY: bindings.secret(),
+        FIXTURE_HTTP_TRANSFERS: bindings.text("true"),
+      } : {}),
       LOCAL_STAGING: bindings.text("true"),
       STATE_EVENTS: bindings.durableObject({ worker: control, exportName: "StateEvents" }),
       WORKSPACE_LISTS: bindings.durableObject({ worker: control, exportName: "WorkspaceLists" }),
