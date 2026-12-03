@@ -14,12 +14,32 @@ export function isPreviewRequest(method: string, path: string): boolean {
   return method === "GET" && /^\/organizations\/default\/workspaces\/[A-Za-z0-9_.-]+$/.test(api);
 }
 
+type WorkspaceMetadata = {
+  type: string;
+  attributes: Record<string, unknown> & { permissions?: Record<string, boolean> };
+};
+
 export default {
   ...control,
   async fetch(request, env, ctx) {
     if (!isPreviewRequest(request.method, new URL(request.url).pathname)) {
       return json({ errors: [{ status: "404", title: "Route unavailable in the workspace preview" }] }, 404);
     }
-    return control.fetch(request, env, ctx);
+    const response = await control.fetch(request, env, ctx);
+    if (!response.ok || !/\/workspaces(?:\/[^/]+)?$/.test(new URL(request.url).pathname) || request.method === "DELETE") {
+      return response;
+    }
+    const body = await response.json<{ data: WorkspaceMetadata | WorkspaceMetadata[] }>();
+    for (const item of Array.isArray(body.data) ? body.data : [body.data]) {
+      if (item.type !== "workspaces") continue;
+      item.attributes.operations = false;
+      item.attributes["plan-apply-enabled"] = false;
+      const permissions = item.attributes.permissions;
+      if (!permissions) continue;
+      for (const action of ["can-queue-run", "can-queue-apply", "can-queue-destroy", "can-lock", "can-unlock", "can-force-unlock"]) {
+        permissions[action] = false;
+      }
+    }
+    return new Response(JSON.stringify(body), { status: response.status, headers: response.headers });
   },
 } satisfies ExportedHandler<ControlEnv, StateEvent>;
