@@ -27,3 +27,18 @@ test('signed provider publication gates platforms and serves both mirror paths',
  assert.deepEqual(Buffer.from(await (await mf.dispatchFetch(payload.download_url)).arrayBuffer()),data);
  for (const prefix of ['/api/v1/provider-mirror','/v1/providers']) { const mirror=await call(prefix+'/test/default/example/1.0.0.json','GET',undefined,'reader'); assert.equal(mirror.status,200); assert.deepEqual((await mirror.json()).archives.linux_amd64.hashes,[`zh:${sha}`]); }
 });
+
+test('upstream mirror admits only signed matching archives and sealed mode uses cache', async t => {
+ const {privateKey,publicKey}=await pgp.generateKey({type:'ecc',curve:'curve25519',userIDs:[{name:'upstream'}]});
+ const data=Buffer.from('upstream archive'), sha=createHash('sha256').update(data).digest('hex');
+ const manifest=`${sha}  terraform-provider-example_1.0.0_linux_amd64.zip\n`;
+ const signature=await pgp.sign({message:await pgp.createMessage({binary:new TextEncoder().encode(manifest)}),signingKeys:await pgp.readPrivateKey({armoredKey:privateKey}),detached:true});
+ let attempts=0;
+ const {mf,db}=await workerFixture({entry:'test/provider-worker.ts',bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://upstream.example'},serviceBindings:{UPSTREAM:req=>{attempts++; const path=new URL(req.url).pathname; if(path.endsWith('/versions')) return Response.json({versions:[{version:'1.0.0',platforms:[{os:'linux',arch:'amd64'}]}]}); if(path.endsWith('/download/linux/amd64')) return Response.json({filename:'terraform-provider-example_1.0.0_linux_amd64.zip',shasum:sha,shasums_url:'https://upstream.example/sums',shasums_signature_url:'https://upstream.example/sig',download_url:'https://upstream.example/zip',signing_keys:{gpg_public_keys:[{ascii_armor:publicKey}]}}); return new Response(path==='/sums'?manifest:path==='/sig'?signature:data);}}});
+ t.after(()=>mf.dispose());
+ const path='https://test/v1/providers/upstream.example/acme/example/1.0.0.json';
+ const result=await mf.dispatchFetch(path,{headers:authorization('reader')}); assert.equal(result.status,200,await result.clone().text());
+ const archive=(await result.json()).archives.linux_amd64; assert.deepEqual(archive.hashes,[`zh:${sha}`]); assert.deepEqual(Buffer.from(await (await mf.dispatchFetch(archive.url)).arrayBuffer()),data);
+ const count=attempts; await db.prepare('SELECT 1').first();
+ assert.equal((await mf.dispatchFetch(path,{headers:authorization('reader')})).status,200); assert.equal(attempts,count+1); // online refresh reads index but reuses the verified platform
+});

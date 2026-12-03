@@ -1,5 +1,5 @@
 import * as openpgp from 'openpgp';
-import { HttpError, principal, downloadURL, stageBody, type RegistryEnv } from './core';
+import { HttpError, principal, downloadURL, stageBody, upstreamFetch, sealed, type RegistryEnv } from './core';
 type Row = Record<string, any>;
 const json = (x: unknown, status = 200) => Response.json(x, {status});
 const valid = (s: string) => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(s) && !s.includes('..');
@@ -26,6 +26,39 @@ async function verifySignature(manifest:string, sig:Uint8Array, keys:Row[]):Prom
   if (verification.signatures.length) { await verification.signatures[0].verified; return row; }
  } catch { /* try next registered key */ }
  throw new HttpError(422,'Signature did not verify against a registered key');
+}
+async function upstreamJSON(env:RegistryEnv, url:string):Promise<any> {
+ const response=await upstreamFetch(env,new URL(url));
+ if (!response.ok) throw new HttpError(502,'Provider upstream request failed');
+ return response.json();
+}
+async function acquireMirror(env:RegistryEnv, host:string, ns:string, name:string, wanted?:string):Promise<void> {
+ if (sealed(env)) return;
+ const base=`https://${host}/v1/providers/${ns}/${name}`;
+ const index=await upstreamJSON(env,`${base}/versions`);
+ if (!Array.isArray(index.versions)) throw new HttpError(502,'Invalid provider upstream index');
+ for (const entry of index.versions) {
+  if (typeof entry.version !== 'string' || !valid(entry.version) || (wanted && entry.version!==wanted)) continue;
+  if (!wanted) continue; // Only publish a version after at least one verified archive exists.
+  if (!Array.isArray(entry.platforms)) continue;
+  for (const platform of entry.platforms) {
+   const {os,arch}=platform; if(typeof os!=='string' || typeof arch!=='string' || !valid(os) || !valid(arch)) continue;
+   if(await one(env,'SELECT 1 FROM registry_mirror_platforms WHERE host=? AND namespace=? AND name=? AND version=? AND os=? AND arch=?',host,ns,name,wanted,os,arch)) continue;
+   const meta=await upstreamJSON(env,`${base}/${wanted}/download/${os}/${arch}`);
+   if (!valid(meta.filename || '') || !/^[a-f0-9]{64}$/.test(meta.shasum || '') || !Array.isArray(meta.signing_keys?.gpg_public_keys)) throw new HttpError(502,'Invalid provider upstream metadata');
+   const get=async (address:string) => { let target:URL; try { target=new URL(address); } catch { throw new HttpError(502,'Invalid upstream URL'); } const response=await upstreamFetch(env,target); if(!response.ok) throw new HttpError(502,'Provider upstream request failed'); return response; };
+   const manifest=await bodyText(new Request('https://local/',{method:'POST',body:(await get(meta.shasums_url)).body,duplex:'half'} as RequestInit));
+   const sig=new Uint8Array(await (await get(meta.shasums_signature_url)).arrayBuffer()); if(!sig.length || sig.length>1048576) throw new HttpError(502,'Invalid signature size');
+   const keys=meta.signing_keys.gpg_public_keys.filter((k:any)=>typeof k.ascii_armor==='string').map((k:any)=>({armor:k.ascii_armor}));
+   await verifySignature(manifest,sig,keys);
+   if(manifestEntries(manifest).get(meta.filename)!==meta.shasum) throw new HttpError(422,'Upstream manifest does not match metadata');
+   const response=await get(meta.download_url); if(!response.body) throw new HttpError(502,'Missing upstream archive');
+   const staged=await stageBody(response.body,env.STAGING,`providers/staging/${crypto.randomUUID()}`,{maxBytes:2*1024*1024*1024,expectedSha256:meta.shasum});
+   const item=await env.STAGING.get(staged.key); if(!item) throw new HttpError(500,'Staged archive missing');
+   const key=`mirror/${host}/${ns}/${name}/${wanted}/${os}_${arch}/${crypto.randomUUID()}`;
+   try { await env.ARTIFACTS.put(key,item.body); await env.DB.batch([env.DB.prepare('INSERT OR IGNORE INTO registry_mirror_versions VALUES (?,?,?,?)').bind(host,ns,name,wanted),env.DB.prepare('INSERT OR IGNORE INTO registry_mirror_platforms VALUES (?,?,?,?,?,?,?,?)').bind(host,ns,name,wanted,os,arch,meta.shasum,key)]); } finally { await env.STAGING.delete(staged.key); }
+  }
+ }
 }
 export async function providerRoutes(request:Request, env:RegistryEnv):Promise<Response|null> {
  const url = new URL(request.url), path = url.pathname;
@@ -63,6 +96,10 @@ export async function providerRoutes(request:Request, env:RegistryEnv):Promise<R
  m=/^\/api\/v1\/registry-providers\/private\/default\/([^/]+)\/versions\/([^/]+)\/(shasums|shasums\.sig)$/.exec(native);
  if(m && method==='GET') { check(m[1],m[2]); const v=await one(env,'SELECT v.* FROM registry_provider_versions v JOIN registry_gpg_keys k ON k.id=v.key_id WHERE v.name=? AND v.version=?',m[1],m[2]); if(!v) throw new HttpError(404,'Version not found'); return new Response(m[3]==='shasums'?v.manifest:Uint8Array.from(v.signature,(c:string)=>c.charCodeAt(0))); }
  m=/^\/api\/v1\/provider-mirror\/([^/]+)\/([^/]+)\/([^/]+)\/(index\.json|([^/]+)\.json)$/.exec(mirror);
- if(m && method==='GET') { const [,host,ns,name,,ver]=m; check(...[host,ns,name,ver].filter(Boolean)); if(ns!=='default' || host!==url.hostname) throw new HttpError(404,'Provider not cached'); if(!ver) { const vs=await rows(env,'SELECT DISTINCT v.version FROM registry_provider_versions v JOIN registry_provider_platforms p ON p.name=v.name AND p.version=v.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE v.name=?',name); return json({versions:Object.fromEntries(vs.map(v=>[v.version,{}]))}); } const platforms=await rows(env,'SELECT p.* FROM registry_provider_platforms p JOIN registry_provider_versions v ON p.name=v.name AND p.version=v.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE p.name=? AND p.version=?',name,ver); if(!platforms.length) throw new HttpError(404,'Provider not cached'); const archives:Record<string,unknown>={}; for(const p of platforms) archives[`${p.os}_${p.arch}`]={url:await downloadURL(request,env,p.object_key),hashes:[`zh:${p.sha256}`]}; return json({archives}); }
+ if(m && method==='GET') { const [,host,ns,name,,ver]=m; check(...[host,ns,name,ver].filter(Boolean)); if(host!==url.hostname || ns!=='default') {
+   if(ver) await acquireMirror(env,host,ns,name,ver);
+   if(!ver) { if(!sealed(env)) { const index=await upstreamJSON(env,`https://${host}/v1/providers/${ns}/${name}/versions`); if(!Array.isArray(index.versions)) throw new HttpError(502,'Invalid provider upstream index'); for(const entry of index.versions) if(typeof entry.version==='string' && valid(entry.version)) await acquireMirror(env,host,ns,name,entry.version); } const versions=await rows(env,'SELECT version FROM registry_mirror_versions WHERE host=? AND namespace=? AND name=?',host,ns,name); return json({versions:Object.fromEntries(versions.map(v=>[v.version,{}]))}); }
+   const platforms=await rows(env,'SELECT * FROM registry_mirror_platforms WHERE host=? AND namespace=? AND name=? AND version=?',host,ns,name,ver); if(!platforms.length) throw new HttpError(404,'Provider not cached'); const archives:Record<string,unknown>={}; for(const p of platforms) archives[`${p.os}_${p.arch}`]={url:await downloadURL(request,env,p.object_key),hashes:[`zh:${p.sha256}`]}; return json({archives});
+  } if(!ver) { const vs=await rows(env,'SELECT DISTINCT v.version FROM registry_provider_versions v JOIN registry_provider_platforms p ON p.name=v.name AND p.version=v.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE v.name=?',name); return json({versions:Object.fromEntries(vs.map(v=>[v.version,{}]))}); } const platforms=await rows(env,'SELECT p.* FROM registry_provider_platforms p JOIN registry_provider_versions v ON p.name=v.name AND p.version=v.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE p.name=? AND p.version=?',name,ver); if(!platforms.length) throw new HttpError(404,'Provider not cached'); const archives:Record<string,unknown>={}; for(const p of platforms) archives[`${p.os}_${p.arch}`]={url:await downloadURL(request,env,p.object_key),hashes:[`zh:${p.sha256}`]}; return json({archives}); }
  throw new HttpError(404,'Not found');
 }
