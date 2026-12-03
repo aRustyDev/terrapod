@@ -2,8 +2,11 @@ import { HttpError, json, type Context } from "./contracts";
 import { fixtureRunner, fixtureUser, parseFixture, resolveFixture } from "./fixture";
 import { handleManual, prepareJob } from "./manual";
 import { advanceWorkflow, handleWorkflow, prepareWorkflow } from "./workflows";
+import { handleSchedules, reconcileSchedules } from "./schedules";
 import { handleRunner } from "./runner";
 import { advanceJob, Controller, type ControllerAdapters } from "./store";
+
+export { reconcileSchedules };
 
 interface Env {
   DB: D1Database;
@@ -50,7 +53,7 @@ export default {
         const actor = await fixtureUser(request, parseFixture(env.FIXTURE_CREDENTIALS));
         const control = controller(env, actor);
         const path = pathname.slice(api.length).split("/");
-        const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path);
+        const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path) ?? await handleSchedules(control, request, path);
         if (result) return result;
       }
       if (pathname.startsWith(internal)) {
@@ -66,6 +69,8 @@ export default {
     }
   },
   async scheduled(event, env) {
-    await expireApprovals(controller(env, "system:clock", event.scheduledTime));
+    const control = controller(env, "system:clock", event.scheduledTime);
+    await expireApprovals(control);
+    await reconcileSchedules(control, event.scheduledTime);
   },
 } satisfies ExportedHandler<Env>;
