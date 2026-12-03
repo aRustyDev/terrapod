@@ -29,6 +29,7 @@ export interface IdentityEnv {
   PUBLIC_URL?: string;
   AUTH_PROVIDERS?: string;
   SAML_HELPER?: Fetcher;
+  UI_BROWSER_ENABLED?: string;
 }
 
 interface Transaction {
@@ -205,6 +206,34 @@ export async function identityActor(request: Request, env: IdentityEnv): Promise
 export async function identityRoutes(request: Request, env: IdentityEnv): Promise<Response | null> {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api\/terrapod\/v1\//, "/api/v1/");
+  const browserEnabled = env.UI_BROWSER_ENABLED === "true";
+  if (browserEnabled && path === "/api/v1/auth/providers" && request.method === "GET") {
+    return Response.json({ providers: providers(env).filter(item => item.type === "oidc").map(({ name, type }) => ({ name, type })) }, { headers: { "cache-control": "no-store" } });
+  }
+  if (browserEnabled && path === "/api/v1/auth/authorize" && request.method === "GET") {
+    const target = url.searchParams.get("redirect_uri") ?? "", state = url.searchParams.get("state") ?? "", pkce = url.searchParams.get("code_challenge") ?? "";
+    const provider = providers(env).find(item => item.name === url.searchParams.get("provider") && item.type === "oidc");
+    if (!provider || target !== origin(env) + "/auth/callback" || !state || state.length > 2048 ||
+        url.searchParams.get("response_type") !== "code" || url.searchParams.get("code_challenge_method") !== "S256" ||
+        !/^[a-zA-Z0-9_-]{43}$/.test(pkce)) throw new HttpError(400, "Invalid OAuth request");
+    const key = random(), browser = random();
+    await env.DB.prepare("INSERT INTO identity_cli_transactions (state_hash,browser_hash,client_id,redirect_uri,client_state,challenge,expires_at) VALUES (?,?,?,?,?,?,?)")
+      .bind(digest(key), digest(browser), "browser", target, state, pkce, now() + 600).run();
+    const start = new URL("/api/v1/auth/cli-sso-redirect", url);
+    start.search = new URLSearchParams({ provider: provider.name, cli_state: key }).toString();
+    const response = await identityRoutes(new Request(start, { headers: { cookie: cookieName + "=" + browser } }), env);
+    if (!response) throw new HttpError(503, "Identity authorization unavailable");
+    return redirect(response.headers.get("location")!, browser);
+  }
+  if (browserEnabled && path === "/api/v1/auth/session" && request.method === "GET") {
+    const actor = await identityActor(request, env);
+    if (!actor) throw new HttpError(401, "Authentication required");
+    const token = (request.headers.get("authorization") ?? "").slice(7);
+    const row = await env.DB.prepare("SELECT expires_at FROM identity_tokens WHERE token_hash = ? AND principal_id = ? AND revoked_at IS NULL AND expires_at > ?")
+      .bind(digest(token), actor.id, now()).first<{ expires_at: number }>();
+    if (!row) throw new HttpError(401, "Authentication required");
+    return Response.json({ authenticated: true, ttl_seconds: Math.max(0, row.expires_at - now()) }, { headers: { "cache-control": "no-store" } });
+  }
   if (path === "/oauth/authorize" && request.method === "GET") {
     if (!identityDiscovery(env)) throw new HttpError(503, "No identity provider configured");
     const client = url.searchParams.get("client_id") ?? "";
@@ -299,11 +328,12 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
     if (!inserted) throw new HttpError(401, "SAML assertion already used");
     return authorizeIdentity(env, existing, providerIdentity, result.subject, result.email);
   }
-  if (path === "/oauth/token" && request.method === "POST") {
+  if ((path === "/oauth/token" || (browserEnabled && path === "/api/v1/auth/token")) && request.method === "POST") {
+    const browserToken = path !== "/oauth/token";
     if (Number(request.headers.get("content-length")) > 8192) throw new HttpError(413, "Token request too large");
     const text = await limitedText(request.body, 8192);
     const form = new URLSearchParams(text);
-    if (["grant_type", "code", "code_verifier", "client_id", "redirect_uri"].some(key => form.getAll(key).length !== 1)) {
+    if (["grant_type", "code", "code_verifier", ...(browserToken ? [] : ["client_id", "redirect_uri"])].some(key => form.getAll(key).length !== 1)) {
       throw new HttpError(400, "Invalid token request");
     }
     const code = form.get("code") ?? "", verifier = form.get("code_verifier") ?? "";
@@ -311,10 +341,14 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
         !/^[a-zA-Z0-9._~-]{43,128}$/.test(verifier)) throw new HttpError(400, "Invalid token request");
     const row = await env.DB.prepare("DELETE FROM identity_cli_codes WHERE code_hash = ? AND expires_at > ? RETURNING *")
       .bind(digest(code), now()).first<{ principal_id: string; client_id: string; redirect_uri: string; challenge: string }>();
-    if (!row || row.client_id !== form.get("client_id") || row.redirect_uri !== form.get("redirect_uri") || !equalSecret(row.challenge, challenge(verifier))) throw new HttpError(401, "Invalid or expired authorization code");
+    if (!row || row.client_id !== (browserToken ? "browser" : form.get("client_id")) || row.redirect_uri !== (browserToken ? origin(env) + "/auth/callback" : form.get("redirect_uri")) || !equalSecret(row.challenge, challenge(verifier))) throw new HttpError(401, "Invalid or expired authorization code");
     const raw = "cli." + random();
     await env.DB.prepare("INSERT INTO identity_tokens (token_hash,principal_id,expires_at) VALUES (?,?,?)")
       .bind(digest(raw), row.principal_id, now() + 12 * 3600).run();
+    if (browserToken) {
+      const principal = await env.DB.prepare("SELECT email FROM identity_principals WHERE id = ?").bind(row.principal_id).first<{ email: string | null }>();
+      return Response.json({ session_token: raw, email: principal?.email ?? "", roles: [], expires_at: new Date((now() + 12 * 3600) * 1000).toISOString() }, { headers: { "cache-control": "no-store" } });
+    }
     return Response.json({ access_token: raw, token_type: "bearer" }, { headers: { "cache-control": "no-store" } });
   }
   return null;
