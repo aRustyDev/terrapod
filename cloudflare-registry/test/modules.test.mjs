@@ -1,0 +1,62 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const dir = dirname(fileURLToPath(import.meta.url));
+const tmp = await mkdtemp(join(tmpdir(), 'registry-modules-test-'));
+const source = await readFile(join(dir, '../src/modules.ts'), 'utf8');
+await writeFile(join(tmp, 'modules.ts'), source.replace("from './core'", "from './core.ts'"));
+await writeFile(join(tmp, 'core.ts'), `
+export class HttpError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
+export async function principal(request: Request) { const [id, role, labels] = (request.headers.get('authorization') || 'reader:read:{}').split('|'); return { id, role, labels: JSON.parse(labels || '{}') }; }
+export async function downloadURL(_request: Request, _env: any, key: string) { return 'https://registry.example/artifacts/' + key + '?archive=tar.gz'; }
+export async function stageBody(body: ReadableStream, bucket: any, key: string) { const bytes = new Uint8Array(await new Response(body).arrayBuffer()); bucket.objects.set(key, bytes); return { key, size: bytes.length, sha256: 'digest', etag: 'etag' }; }
+`);
+const { moduleRoutes } = await import(pathToFileURL(join(tmp, 'modules.ts')).href);
+process.on('exit', () => { void rm(tmp, { recursive: true, force: true }); });
+
+function setup() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(requireSQL);
+  const objects = new Map();
+  const env = { DB: { prepare(sql) { return { bind(...args) { return {
+    async first() { return db.prepare(sql).get(...args) ?? null; },
+    async all() { return { results: db.prepare(sql).all(...args) }; },
+    async run() { return { meta: { changes: Number(db.prepare(sql).run(...args).changes) } }; },
+  }; }, async all() { return { results: db.prepare(sql).all() }; } }; } }, ARTIFACTS: { objects, async delete(key) { objects.delete(key); } } };
+  const call = async (path, method = 'GET', body, auth = 'alice|write|{}') => {
+    const req = new Request(`https://registry.example${path}`, { method, headers: { authorization: auth }, ...(body === undefined ? {} : { body }) });
+    try { return await moduleRoutes(req, env); } catch (e) { return new Response(e.message, { status: e.status || 500 }); }
+  };
+  return { call, objects };
+}
+const requireSQL = await readFile(join(dir, '../migrations/0010_modules.sql'), 'utf8');
+const base = '/api/v1/registry-modules/private/default/vpc/aws';
+
+test('direct publisher round trip, aliases, and immutable version', async () => {
+  const { call, objects } = setup();
+  const create = await call('/api/terrapod/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws', labels: { team: 'platform' } } } }));
+  assert.equal(create.status, 201);
+  assert.equal((await call(`${base}/versions/1.2.3/upload`, 'PUT', 'tarball')).status, 200);
+  assert.equal((await call(`${base}/versions/1.2.3/upload`, 'PUT', 'changed')).status, 409);
+  assert.equal(objects.size, 1);
+  const list = await call('/api/tfe/v2/registry/modules/default/vpc/aws/versions');
+  assert.deepEqual((await list.json()).modules[0].versions, [{ version: '1.2.3' }]);
+  const download = await call('/api/v2/registry/modules/default/vpc/aws/1.2.3/download');
+  assert.equal(download.status, 204);
+  assert.match(download.headers.get('X-Terraform-Get'), /\.tar\.gz\?archive=tar\.gz$/);
+  const metadata = await call(base);
+  assert.equal((await metadata.json()).data.attributes['version-statuses'][0].status, 'uploaded');
+});
+
+test('label and owner restrictions prevent unauthorized access or publishing', async () => {
+  const { call } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws', labels: { team: 'platform' } } } }));
+  assert.equal((await call(base, 'GET', undefined, 'bob|read|{"team":"other"}')).status, 404);
+  assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', 'x', 'bob|write|{}')).status, 403);
+  assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', 'x', 'bob|write|{"team":"platform"}')).status, 200);
+});
