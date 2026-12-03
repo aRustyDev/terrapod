@@ -47,6 +47,7 @@ interface Transaction {
 }
 
 const cookieName = "__Host-terrapod-login";
+const browserCookieName = "__Host-terrapod-ui-login";
 const random = () => randomBytes(32).toString("base64url");
 const digest = (value: string) => hash(value).toString("hex");
 const challenge = (value: string) => createHash("sha256").update(value).digest("base64url");
@@ -99,16 +100,16 @@ function cliRedirect(value: string): boolean {
   } catch { return false; }
 }
 
-function browserCookie(request: Request): string {
+function browserCookie(request: Request, name: string): string {
   const value = (request.headers.get("cookie") ?? "").split(";").map(part => part.trim())
-    .find(part => part.startsWith(cookieName + "="))?.slice(cookieName.length + 1) ?? "";
+    .find(part => part.startsWith(name + "="))?.slice(name.length + 1) ?? "";
   if (!/^[a-zA-Z0-9_-]{43}$/.test(value)) throw new HttpError(400, "Login session unavailable");
   return value;
 }
 
-function redirect(url: string, cookie?: string): Response {
+function redirect(url: string, cookie?: string, name = cookieName): Response {
   const headers = new Headers({ location: url, "cache-control": "no-store", "referrer-policy": "no-referrer" });
-  if (cookie) headers.set("set-cookie", `${cookieName}=${cookie}; Secure; HttpOnly; SameSite=None; Path=/; Max-Age=600`);
+  if (cookie) headers.set("set-cookie", `${name}=${cookie}; Secure; HttpOnly; SameSite=None; Path=/; Max-Age=600`);
   return new Response(null, { status: 302, headers });
 }
 
@@ -132,11 +133,13 @@ async function limitedText(stream: ReadableStream<Uint8Array> | null, limit: num
   }
 }
 
-async function transaction(env: IdentityEnv, state: string, browser: string): Promise<Transaction> {
+async function transaction(env: IdentityEnv, state: string, request: Request): Promise<Transaction> {
   if (!/^[a-zA-Z0-9_-]{43}$/.test(state)) throw new HttpError(400, "Invalid login state");
   const row = await identityStorage("state", () => env.DB.prepare("SELECT * FROM identity_cli_transactions WHERE state_hash = ? AND expires_at > ?")
     .bind(digest(state), now()).first<Transaction>());
-  if (!row || !equalSecret(row.browser_hash, digest(browser))) throw new HttpError(400, "Invalid or expired login state");
+  if (!row) throw new HttpError(400, "Invalid or expired login state");
+  const browser = browserCookie(request, row.client_id === "browser" ? browserCookieName : cookieName);
+  if (!equalSecret(row.browser_hash, digest(browser))) throw new HttpError(400, "Invalid or expired login state");
   return row;
 }
 
@@ -221,9 +224,9 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
       .bind(digest(key), digest(browser), "browser", target, state, pkce, now() + 600).run();
     const start = new URL("/api/v1/auth/cli-sso-redirect", url);
     start.search = new URLSearchParams({ provider: provider.name, cli_state: key }).toString();
-    const response = await identityRoutes(new Request(start, { headers: { cookie: cookieName + "=" + browser } }), env);
+    const response = await identityRoutes(new Request(start, { headers: { cookie: browserCookieName + "=" + browser } }), env);
     if (!response) throw new HttpError(503, "Identity authorization unavailable");
-    return redirect(response.headers.get("location")!, browser);
+    return redirect(response.headers.get("location")!, browser, browserCookieName);
   }
   if (browserEnabled && path === "/api/v1/auth/session" && request.method === "GET") {
     const actor = await identityActor(request, env);
@@ -250,7 +253,8 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
   }
   if (path === "/login" && request.method === "GET") {
     const state = url.searchParams.get("cli_state") ?? "";
-    await transaction(env, state, browserCookie(request));
+    const existing = await transaction(env, state, request);
+    if (existing.client_id !== "terraform-cli") throw new HttpError(400, "Invalid login state");
     const links = providers(env).map(provider => `<li><a href="/api/v1/auth/cli-sso-redirect?provider=${encodeURIComponent(provider.name)}&amp;cli_state=${encodeURIComponent(state)}">${provider.name}</a></li>`).join("");
     return new Response(`<!doctype html><html><head><title>Sign in</title></head><body><h1>Sign in</h1><ul>${links}</ul></body></html>`, {
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "content-security-policy": "default-src 'none'; base-uri 'none'; form-action 'none'" },
@@ -258,8 +262,9 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
   }
   if (path === "/api/v1/auth/cli-sso-redirect" && request.method === "GET") {
     const state = url.searchParams.get("cli_state") ?? "";
-    const existing = await transaction(env, state, browserCookie(request));
-    const provider = providers(env).find(item => item.name === url.searchParams.get("provider"));
+    const existing = await transaction(env, state, request);
+    const provider = providers(env).find(item => item.name === url.searchParams.get("provider") &&
+      (existing.client_id !== "browser" || item.type === "oidc"));
     if (!provider || existing.provider) throw new HttpError(400, "Invalid identity provider or login state");
     const replacement = random(), nonce = random(), verifier = random();
     let samlStart: Record<string, unknown> | undefined;
@@ -280,8 +285,9 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
   }
   if (path === "/api/v1/auth/callback" && request.method === "GET") {
     const state = url.searchParams.get("state") ?? "";
-    const existing = await transaction(env, state, browserCookie(request));
-    const provider = providers(env).find(item => item.name === existing.provider);
+    const existing = await transaction(env, state, request);
+    const provider = providers(env).find(item => item.name === existing.provider &&
+      (existing.client_id !== "browser" || item.type === "oidc"));
     const code = url.searchParams.get("code") ?? "";
     if (!provider || provider.type !== "oidc" || !existing.nonce || !existing.verifier || !code || code.length > 8192) throw new HttpError(400, "Invalid identity response");
     const taken = await identityStorage("state", () => env.DB.prepare("DELETE FROM identity_cli_transactions WHERE state_hash = ? AND expires_at > ? RETURNING state_hash")
@@ -308,9 +314,9 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
     const form = new URLSearchParams(await limitedText(request.body, 2 * 1024 * 1024));
     if (form.getAll("RelayState").length !== 1 || form.getAll("SAMLResponse").length !== 1) throw new HttpError(400, "Invalid SAML response");
     const state = form.get("RelayState") ?? "", response = form.get("SAMLResponse") ?? "";
-    const existing = await transaction(env, state, browserCookie(request));
+    const existing = await transaction(env, state, request);
     const provider = providers(env).find(item => item.name === existing.provider);
-    if (!provider || provider.type !== "saml" || !existing.saml_request_id || !response) throw new HttpError(400, "Invalid SAML response");
+    if (existing.client_id !== "terraform-cli" || !provider || provider.type !== "saml" || !existing.saml_request_id || !response) throw new HttpError(400, "Invalid SAML response");
     const taken = await identityStorage("state", () => env.DB.prepare("DELETE FROM identity_cli_transactions WHERE state_hash = ? AND expires_at > ? RETURNING state_hash")
       .bind(existing.state_hash, now()).first());
     if (!taken) throw new HttpError(400, "Login state already used");
@@ -339,9 +345,12 @@ export async function identityRoutes(request: Request, env: IdentityEnv): Promis
     const code = form.get("code") ?? "", verifier = form.get("code_verifier") ?? "";
     if (form.get("grant_type") !== "authorization_code" || !/^[a-zA-Z0-9_-]{43}$/.test(code) ||
         !/^[a-zA-Z0-9._~-]{43,128}$/.test(verifier)) throw new HttpError(400, "Invalid token request");
-    const row = await env.DB.prepare("DELETE FROM identity_cli_codes WHERE code_hash = ? AND expires_at > ? RETURNING *")
-      .bind(digest(code), now()).first<{ principal_id: string; client_id: string; redirect_uri: string; challenge: string }>();
-    if (!row || row.client_id !== (browserToken ? "browser" : form.get("client_id")) || row.redirect_uri !== (browserToken ? origin(env) + "/auth/callback" : form.get("redirect_uri")) || !equalSecret(row.challenge, challenge(verifier))) throw new HttpError(401, "Invalid or expired authorization code");
+    const client = browserToken ? "browser" : "terraform-cli";
+    if (!browserToken && form.get("client_id") !== client) throw new HttpError(401, "Invalid or expired authorization code");
+    const target = browserToken ? origin(env) + "/auth/callback" : form.get("redirect_uri");
+    const row = await env.DB.prepare("DELETE FROM identity_cli_codes WHERE code_hash = ? AND client_id = ? AND redirect_uri = ? AND expires_at > ? RETURNING principal_id, challenge")
+      .bind(digest(code), client, target, now()).first<{ principal_id: string; challenge: string }>();
+    if (!row || !equalSecret(row.challenge, challenge(verifier))) throw new HttpError(401, "Invalid or expired authorization code");
     const raw = "cli." + random();
     await env.DB.prepare("INSERT INTO identity_tokens (token_hash,principal_id,expires_at) VALUES (?,?,?)")
       .bind(digest(raw), row.principal_id, now() + 12 * 3600).run();
