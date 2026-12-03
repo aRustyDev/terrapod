@@ -253,7 +253,7 @@ test("pinned provider and MCP workflow probes", { skip: !process.env.TP_CLIENT_B
     deniedToken: token, importedID, bin: process.env.TP_CLIENT_BIN_DIR, tofu: process.env.TP_TOFU_BIN });
   result.provider.create_attribute_names = providerPayloadKeys;
   console.log("CLIENT_PROBE_RESULT " + JSON.stringify(result));
-  assert.ok(result.mcp.tools_list && result.mcp.denied, "MCP catalog or denial failed");
+  assert.ok(result.mcp.tools_list && result.mcp.create && result.mcp.list && result.mcp.read && result.mcp.denied, "MCP catalog, workspace responses, or denial failed");
   assert.ok(result.provider.schema, "provider schema unavailable");
 });
 

@@ -1,6 +1,6 @@
 # Local beta.7 provider and MCP probe
 
-The isolated fixture at commit `d7969ee81ff113d92ac90fe50348beb67939b094` was tested with binaries built from the pinned upstream tag `v2.0.0-beta.7` (commit `9f90abaad84d50556ee3bcd705eb9569439b5f35`). OpenTofu 1.12.4 used a local development override and a temporary home and state directory. All tokens and workspaces were generated locally and removed with the fixture.
+The isolated fixture at commit `d7969ee81ff113d92ac90fe50348beb67939b094` was tested with binaries built from the pinned upstream tag `v2.0.0-beta.7` (commit `9f90abaad84d50556ee3bcd705eb9569439b5f35`). OpenTofu 1.12.4 used a local development override and a temporary home and independent create and import state directories. All tokens and workspaces were generated locally and removed with the fixture.
 
 | Probe | Result |
 | --- | --- |
@@ -27,4 +27,4 @@ TP_TOFU_BIN=/path/to/tofu \
 node --test --test-name-pattern='pinned provider and MCP workflow' test/control.test.mjs
 ```
 
-The opt-in test prints redacted observations as `CLIENT_PROBE_RESULT`; it asserts the MCP catalog and denial and the provider schema, while recording the known provider lifecycle failures without making the normal suite fail. A successful process exit is not a provider compatibility verdict.
+The opt-in test prints redacted observations as `CLIENT_PROBE_RESULT`; it asserts the MCP catalog, structured create/list/get responses and denial, and the provider schema. Provider operations are classified as passed, a known compatibility failure, unexpected failure, or not attempted; their raw output is not printed. A successful process exit is not a provider compatibility verdict.
