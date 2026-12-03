@@ -23,6 +23,7 @@ const gatewayToken = randomBytes(24).toString("hex");
 const runnerToken = randomBytes(24).toString("hex");
 const grantKey = randomBytes(32).toString("hex");
 let sandbox, pool, control, transfer, gatewayProcess, sopsProcess, db, storage, proxy;
+let providerPayloadKeys;
 let commitFault;
 let proofFault;
 let sourceFault;
@@ -126,12 +127,20 @@ before(async () => {
     }
     if (typeof fault === "function") await fault();
     try {
+      let forwardedBody;
+      if (process.env.TP_CLIENT_BIN_DIR && req.method === "POST" && req.url === "/api/v1/workspaces") {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        forwardedBody = Buffer.concat(chunks);
+        const attrs = JSON.parse(forwardedBody.toString()).data?.attributes;
+        if (attrs?.name === "provider-new") providerPayloadKeys = Object.keys(attrs).sort();
+      }
       const upstream = await fetch(control + req.url, {
         method: req.method, headers: {
           ...Object.fromEntries(Object.entries(req.headers).filter(([key]) => key !== "host")),
           "accept-encoding": "identity",
         },
-        ...(["GET", "HEAD"].includes(req.method) ? {} : { body: Readable.toWeb(req), duplex: "half" }),
+        ...(["GET", "HEAD"].includes(req.method) ? {} : { body: forwardedBody ?? Readable.toWeb(req), duplex: "half" }),
         redirect: "manual",
       });
       if (process.env.TP_TRACE_REMOTE) console.log("fixture request", req.method, req.url.split("?")[0].replace(/~[^/]+/g, "~[redacted]"),
@@ -231,6 +240,22 @@ function upload(version, bytes) {
 async function current(id, token = admin) {
   return attributes(await request(api + "/workspaces/" + id + "/current-state-version", "GET", undefined, token), 200);
 }
+
+test("pinned provider and MCP workflow probes", { skip: !process.env.TP_CLIENT_BIN_DIR }, async () => {
+  assert.ok(process.env.TP_TOFU_BIN, "set TP_TOFU_BIN to the OpenTofu executable");
+  const principal = "usr-" + randomBytes(32).toString("hex"), token = "cli." + randomBytes(32).toString("base64url");
+  await db.prepare("INSERT INTO identity_principals VALUES (?,?,?,?)").bind(principal, "provider", principal, null).run();
+  await db.prepare("INSERT INTO identity_tokens (token_hash,principal_id,expires_at) VALUES (?,?,unixepoch()+3600)")
+    .bind(createHash("sha256").update(token).digest("hex"), principal).run();
+  const importedID = await newWorkspace("provider-probe", "local");
+  const { probeClients } = await import("./provider-mcp-probe.mjs");
+  const result = await probeClients({ root: sandbox, host: "http://127.0.0.1:" + proxy.address().port, token: admin,
+    deniedToken: token, importedID, bin: process.env.TP_CLIENT_BIN_DIR, tofu: process.env.TP_TOFU_BIN });
+  result.provider.create_attribute_names = providerPayloadKeys;
+  console.log("CLIENT_PROBE_RESULT " + JSON.stringify(result));
+  assert.ok(result.mcp.tools_list && result.mcp.denied, "MCP catalog or denial failed");
+  assert.ok(result.provider.schema, "provider schema unavailable");
+});
 
 test("release Go SDK exercises native workspace lifecycle and scoped denial", { skip: !process.env.TP_PINNED_SDK }, async () => {
   const principal = "usr-" + randomBytes(32).toString("hex"), token = "cli." + randomBytes(32).toString("base64url");
