@@ -69,7 +69,6 @@ export class WorkspaceLists extends DurableObject<ControlEnv> {
         if (this.cache.size >= 256) this.cache.delete(this.cache.keys().next().value!);
         this.cache.set(key, result);
       }
-      if (env.ANSIBLE_CONFIGURE_ENABLED === "true" && result.ok && request.method === "POST" && pathname.endsWith("/configure-runs")) ctx.waitUntil(reconcileConfigure(env));
       return result;
     });
   }
@@ -131,6 +130,10 @@ export default {
     try {
       const result = await handle(request, env);
       const pathname = new URL(request.url).pathname;
+      if (env.ANSIBLE_CONFIGURE_ENABLED === "true" && result.status === 201 && request.method === "POST" &&
+          /^\/api\/v1\/workspaces\/[^/]+\/configure-runs$/.test(pathname)) {
+        ctx.waitUntil(reconcileConfigure(env).catch(() => console.error(JSON.stringify({ event: "configure.dispatch_failed" }))));
+      }
       if (result.ok && request.method === "POST" && pathname.includes("/commit/") &&
           pathname.startsWith("/internal/transfers/")) {
         ctx.waitUntil(relay(env).catch(() => console.error(JSON.stringify({ event: "outbox.relay_failed" }))));

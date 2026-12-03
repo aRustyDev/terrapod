@@ -11,7 +11,9 @@ const selector = `SELECT r.workspace_id, r.id AS run_id, 'configure' AS phase, r
  AND w.deleted_at IS NULL AND w.lock_owner = 'configure:' || r.id AND w.fence = r.fence AND s.delivery = 'configure-credentials'`;
 function resource(r: Run) { return { data: { id: r.id, attributes: { status: r.status, execution: r.execution, 'workspace-id': r.workspace_id, 'secret-version': r.secret_version, 'created-at': r.created_at, 'updated-at': r.updated_at } } }; }
 async function authorize(request: Request, env: ControlEnv, id: string) {
-  const token = (request.headers.get('authorization') ?? '').replace(/^Bearer /, '');
+  const authorization = request.headers.get('authorization') ?? '';
+  if (!authorization.startsWith('Bearer ')) throw new HttpError(401, 'Authentication required');
+  const token = authorization.slice(7);
   const parts = token.split('.');
   if (parts.length !== 3 || parts[0] !== 'configurelease' || parts[1] !== id || !parts[2]) throw new HttpError(401, 'Authentication required');
   const digest = hash(token).toString('hex');
@@ -27,13 +29,14 @@ export async function configureRoutes(request: Request, env: ControlEnv, path: s
   let m = /^\/api\/v1\/workspaces\/([^/]+)\/configure-runs$/.exec(path);
   if (m && request.method === 'POST') {
     const input = await body(request); const inventory = record(input.inventory);
-    if (typeof input.playbook !== 'string' || !input.playbook || typeof input['secret-version'] !== 'string' || !['hosted','private'].includes(String(input.execution ?? 'hosted'))) throw new HttpError(422, 'Invalid configure run');
+    const execution = input.execution ?? 'hosted';
+    if (typeof input.playbook !== 'string' || !input.playbook || typeof input['secret-version'] !== 'string' || (execution !== 'hosted' && execution !== 'private')) throw new HttpError(422, 'Invalid configure run');
     const id = 'cfg-' + crypto.randomUUID(); const t = now();
     const result = await env.DB.prepare(`INSERT INTO configure_runs (id,workspace_id,secret_version,playbook,inventory,execution,status,fence,created_at,updated_at)
       SELECT ?, w.id, s.id, ?, ?, ?, 'queued', w.fence + 1, ?, ? FROM workspaces w JOIN secret_versions s ON s.workspace_id = w.id
       WHERE (w.id = ? OR w.name = ?) AND w.deleted_at IS NULL AND w.lock_owner IS NULL AND w.state_diverged = 0
       AND s.id = ? AND s.delivery = 'configure-credentials' RETURNING *`)
-      .bind(id,input.playbook,JSON.stringify(inventory),input.execution ?? 'hosted',t,t,m[1],m[1],input['secret-version']).first<Run>();
+      .bind(id,input.playbook,JSON.stringify(inventory),execution,t,t,m[1],m[1],input['secret-version']).first<Run>();
     if (!result) throw new HttpError(409, 'Workspace or configure credentials unavailable');
     return json(resource(result), 201);
   }
@@ -58,7 +61,8 @@ export async function configureRoutes(request: Request, env: ControlEnv, path: s
       AND w.lock_owner = 'configure:' || r.id AND w.fence = r.fence ORDER BY r.created_at, r.id LIMIT 1`).bind(hosted ? 'hosted' : 'private',runID ?? null,runID ?? null).first<{id:string}>();
     if (!candidate) return new Response(null,{status:204});
     const token = 'configurelease.' + candidate.id + '.' + crypto.randomUUID() + crypto.randomUUID();
-    const duration = hosted ? 1200 : Math.max(5, Number(env.CONFIGURE_PRIVATE_LEASE_SECONDS) || 1200);
+    const privateDuration = Number(env.CONFIGURE_PRIVATE_LEASE_SECONDS);
+    const duration = !hosted && Number.isInteger(privateDuration) && privateDuration >= 5 && privateDuration <= 1200 ? privateDuration : 1200;
     const row = await env.DB.prepare(`UPDATE configure_runs SET status='running', lease_hash=?, lease_nonce=?, lease_expires=?, updated_at=?
       WHERE id=? AND status='queued' AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id=workspace_id AND w.deleted_at IS NULL AND w.lock_owner='configure:' || configure_runs.id AND w.fence=configure_runs.fence) RETURNING id`)
       .bind(hash(token).toString('hex'),nonce,now()+duration,now(),candidate.id).first();
