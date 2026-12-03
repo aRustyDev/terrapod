@@ -2,6 +2,7 @@ import { binaryRoutes } from "./binaries";
 import { HttpError, objectRoute, sealed, type RegistryEnv } from "./core";
 import { galaxyRoutes } from "./galaxy";
 import { moduleRoutes } from "./modules";
+import { ociRoutes } from "./oci";
 import { packageRoutes } from "./packages";
 import { providerRoutes } from "./providers";
 
@@ -24,7 +25,8 @@ export default {
           "providers.v1": "/api/tfe/v2/registry/providers/",
         });
       }
-      const result = await objectRoute(request, env)
+      const result = await ociRoutes(request, env)
+        ?? await objectRoute(request, env)
         ?? await moduleRoutes(request, env)
         ?? await providerRoutes(request, env)
         ?? await binaryRoutes(request, env)

@@ -1,0 +1,51 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { authorization, workerFixture } from './worker.mjs';
+const digest = b => `sha256:${createHash('sha256').update(b).digest('hex')}`;
+const media = 'application/vnd.oci.image.manifest.v1+json';
+const config = Buffer.from('synthetic config'), layer = Buffer.from('synthetic layer');
+const descriptor = b => ({digest:digest(b),size:b.length,mediaType:'application/octet-stream'});
+const manifest = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:media,config:descriptor(config),layers:[descriptor(layer)]}));
+const manifestDigest = digest(manifest), path = `/v2/registry.example/team/image/manifests/${manifestDigest}`;
+test('upstream image is verified before admission and cached for readers', async t => {
+  let calls = 0;
+  const upstream = request => {
+    calls++;
+    const url = new URL(request.url); assert.equal(url.origin,'https://registry.example'); assert.equal(request.headers.get('authorization'),null);
+    if (url.pathname === `/v2/team/image/manifests/${manifestDigest}`) return new Response(manifest,{headers:{'content-type':media}});
+    if (url.pathname === `/v2/team/image/blobs/${digest(config)}`) return new Response(config);
+    if (url.pathname === `/v2/team/image/blobs/${digest(layer)}`) return new Response(layer);
+    return new Response('missing',{status:404});
+  };
+  const {mf,db} = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:upstream}});
+  t.after(() => mf.dispose());
+  const pull = (p,method='GET',role='reader') => mf.dispatchFetch('https://test'+p,{method,headers:authorization(role),redirect:'manual'});
+  assert.equal((await pull(path,'HEAD')).status,200); assert.equal(calls,3);
+  const get = await pull(path); assert.equal(get.status,200); assert.deepEqual(Buffer.from(await get.arrayBuffer()),manifest); assert.equal(calls,3);
+  const blob = await pull(`/v2/registry.example/team/image/blobs/${digest(layer)}`); assert.equal(blob.status,307);
+  const body = await mf.dispatchFetch(blob.headers.get('location')); assert.deepEqual(Buffer.from(await body.arrayBuffer()),layer);
+  assert.equal((await pull(path,'DELETE','admin')).status,404);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM oci_blobs').first()).n,2);
+  assert.equal((await pull(`/v2/other.example/team/image/manifests/${manifestDigest}`)).status,404); assert.equal(calls,3);
+});
+test('sealed miss never calls upstream; corrupt blobs and redirects are not admitted', async t => {
+  let calls = 0;
+  const f0 = await workerFixture({bindings:{CACHE_ONLY:'true',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:() => {calls++; return new Response('bad');}}});
+  t.after(() => f0.mf.dispose());
+  assert.equal((await f0.mf.dispatchFetch('https://test'+path,{headers:authorization('reader')})).status,404); assert.equal(calls,0);
+  for (const mode of ['corrupt','redirect']) {
+    const f = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:req => {
+      const url = new URL(req.url);
+      if (url.pathname.includes('/manifests/')) return new Response(manifest,{headers:{'content-type':media}});
+      if (mode === 'redirect') return new Response(null,{status:302,headers:{location:'https://attacker.example/'}});
+      return new Response('incorrect');
+    }}});
+    try {
+      const result = await f.mf.dispatchFetch('https://test'+path,{headers:authorization('reader')}); assert.equal(result.status,400);
+      assert.equal((await f.db.prepare('SELECT count(*) AS n FROM oci_manifests').first()).n,0);
+      assert.equal((await f.db.prepare('SELECT count(*) AS n FROM oci_blobs').first()).n,0);
+      assert.equal((await f.artifacts.list()).objects.length,0);
+    } finally { await f.mf.dispose(); }
+  }
+});

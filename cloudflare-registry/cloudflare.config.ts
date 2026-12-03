@@ -26,6 +26,7 @@ export default defineConfig(({ mode }) => {
       GRANT_KEY: bindings.secret(),
       CACHE_ONLY: bindings.text(process.env.TP_REGISTRY_CACHE_ONLY === "false" ? "false" : "true"),
       UPSTREAMS: bindings.text(process.env.TP_REGISTRY_UPSTREAMS ?? ""),
+      OCI_UPSTREAMS: bindings.text(process.env.TP_REGISTRY_OCI_UPSTREAMS ?? ""),
       BLOCK_UPSTREAM: bindings.text(process.env.TP_REGISTRY_BLOCK_UPSTREAM === "true" ? "true" : "false"),
     },
   } };
