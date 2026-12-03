@@ -19,7 +19,7 @@ test('signed provider publication gates platforms and serves both mirror paths',
  assert.equal((await call('/api/tfe/v2/registry/providers/default/example/versions','GET',undefined,'outsider')).status,404);
  assert.equal((await call('/api/v1/provider-mirror/test/default/example/index.json','GET',undefined,'outsider')).status,404);
  assert.deepEqual((await (await call('/api/v1/registry-providers','GET',undefined,'outsider')).json()).data,[]);
- const data=Buffer.from('provider zip fixture'), sha=createHash('sha256').update(data).digest('hex');
+ const data=Buffer.from('UEsDBAoAAAAAAAKWg12V+QTbDQAAAA0AAAAIABwAYmV0YS50eHRVVAkAA7T/EWu0/xFrdXgLAAEE9gEAAAQAAAAAYmV0YSBjb250ZW50ClBLAwQKAAAAAAACloNd32io3g4AAAAOAAAACQAcAGFscGhhLnR4dFVUCQADtP8Ra7T/EWt1eAsAAQT2AQAABAAAAABhbHBoYSBjb250ZW50ClBLAQIeAwoAAAAAAAKWg12V+QTbDQAAAA0AAAAIABgAAAAAAAEAAACkgQAAAABiZXRhLnR4dFVUBQADtP8Ra3V4CwABBPYBAAAEAAAAAFBLAQIeAwoAAAAAAAKWg13faKjeDgAAAA4AAAAJABgAAAAAAAEAAACkgU8AAABhbHBoYS50eHRVVAUAA7T/EWt1eAsAAQT2AQAABAAAAABQSwUGAAAAAAIAAgCdAAAAoAAAAAAA','base64'), sha=createHash('sha256').update(data).digest('hex');
  const manifest=`${sha}  terraform-provider-example_1.0.0_linux_amd64.zip\n`;
  assert.equal((await call(base+'/shasums','PUT',manifest,'publisher')).status,200);
  assert.equal((await call(base+'/platforms/linux/amd64','PUT',data,'publisher')).status,422);
@@ -37,7 +37,7 @@ test('signed provider publication gates platforms and serves both mirror paths',
  const sums=await mf.dispatchFetch(payload.shasums_url); assert.equal(sums.status,200); assert.equal(await sums.text(),manifest);
  const sigResponse=await mf.dispatchFetch(payload.shasums_signature_url); assert.equal(sigResponse.status,200); assert.equal(await sigResponse.text(),signature);
  assert.equal((await mf.dispatchFetch('https://test'+base+'/shasums')).status,401);
- for (const prefix of ['/api/v1/provider-mirror','/v1/providers']) { const mirror=await call(prefix+'/test/default/example/1.0.0.json','GET',undefined,'reader'); assert.equal(mirror.status,200); assert.deepEqual((await mirror.json()).archives.linux_amd64.hashes,[`zh:${sha}`]); }
+ for (const prefix of ['/api/v1/provider-mirror','/v1/providers']) { const mirror=await call(prefix+'/test/default/example/1.0.0.json','GET',undefined,'reader'); assert.equal(mirror.status,200); assert.deepEqual((await mirror.json()).archives.linux_amd64.hashes,[`zh:${sha}`,'h1:aiSQ3moYoiGeSyLvCz5igJbCCU4KtDxwy9mKwuWTuaM=']); }
 });
 
 test('upstream mirror admits only signed matching archives and sealed mode uses cache', async t => {
