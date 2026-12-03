@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 from extract import extract
+from narrowing import config_digest, snapshot, narrowed_hosts, receipt_safe
 from inventory import (
     contained,
     inventory_sources,
@@ -219,6 +220,22 @@ def execute(c):
             config = contained(root, spec.get("configDirectory") or ".")
             playbook = contained(config, spec["playbook"])
             sources = inventory_sources(config, spec.get("inventoryPaths"))
+            static = not any(
+                spec.get(k, False)
+                for k in (
+                    "dynamicInventory",
+                    "inventoryScripts",
+                    "partialInventory",
+                    "inventoryPartial",
+                )
+            )
+            config_hash = None
+            if static and spec.get("retryTargets") is None:
+                try:
+                    config_hash = config_digest(config)
+                except (OSError, ValueError):
+                    pass  # Unprovable configuration: execute wide, omit receipt.
+
             if not spec.get("inventoryScripts", False):
                 for source in sources:
                     files = [source] if source.is_file() else source.rglob("*")
@@ -259,8 +276,24 @@ def execute(c):
             ):
                 args += ["-i", str(source)]
             limit = combine_limits(spec.get("hardLimit"), spec.get("limit"))
-            args += ["--list"] + (["--limit", limit] if limit else [])
-            rc, out, err = a.run(args, config, env)
+            args += ["--list"]
+            full = None
+            inventory_warnings = False
+            if config_hash is not None:
+                rc, full_out, err = a.run(args, config, env)
+                if rc:
+                    raise ValueError("full inventory resolution failed")
+                full = json.loads(full_out)
+                inventory_warnings = bool(err)
+                if not limit:
+                    out = full_out
+                else:
+                    rc, out, err = a.run(args + ["--limit", limit], config, env)
+                    inventory_warnings = inventory_warnings or bool(err)
+            else:
+                rc, out, err = a.run(
+                    args + (["--limit", limit] if limit else []), config, env
+                )
             if rc:
                 raise ValueError(
                     "inventory resolution failed: "
@@ -278,6 +311,22 @@ def execute(c):
             )
             hostvars = {n: hostvars.get(n, {}) for n in names}
             retry = spec.get("retryTargets")
+            inventory_snapshot = None
+            if full is not None and not inventory_warnings:
+                try:
+                    inventory_snapshot = snapshot(config_hash, full, names)
+                except (TypeError, ValueError, OverflowError):
+                    pass  # Non-canonical input must never narrow.
+            narrowed = narrowed_hosts(
+                inventory_snapshot,
+                spec.get("derivedBaseline"),
+                names,
+                configure_all=bool(spec.get("configureAllHosts")),
+                partial=not static,
+                retry=retry is not None,
+            )
+            if narrowed is not None:
+                names = narrowed
             if retry is not None:
                 names = sorted(validate_retry(hostvars, retry))
             targets = [
@@ -287,7 +336,7 @@ def execute(c):
             targets_sent = True
             if not names:
                 raise ValueError("no selected targets")
-            if retry is not None:
+            if retry is not None or narrowed is not None:
                 restrict_retry_inventory(resolved, hostvars, names)
             frozen = Path(control) / "frozen.json"
             exclusive_write(
@@ -375,17 +424,22 @@ def execute(c):
                 }
                 for n, s in recap.items()
             ]
-            a.call(
-                "PUT",
-                "/complete",
-                json.dumps(
-                    {
-                        "outcome": "success" if rc == 0 else "failure",
-                        "exitCode": rc,
-                        "hosts": hosts,
-                    }
-                ).encode(),
-            )
+            completion = {
+                "outcome": "success" if rc == 0 else "failure",
+                "exitCode": rc,
+                "hosts": hosts,
+            }
+            if (
+                rc == 0
+                and inventory_snapshot is not None
+                and receipt_safe(names, recap, unreachable)
+            ):
+                completion["inventorySnapshot"] = inventory_snapshot
+            encoded = json.dumps(completion).encode()
+            if len(encoded) > 1024 * 1024 and "inventorySnapshot" in completion:
+                del completion["inventorySnapshot"]
+                encoded = json.dumps(completion).encode()
+            a.call("PUT", "/complete", encoded)
         except Exception:
             if not a.lost.is_set():
                 try:
