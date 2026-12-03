@@ -70,3 +70,31 @@ test("workflow authorization, approval replay, timeout and recovery branch", asy
   assert.deepEqual(expired.attributes.nodes.map(node => node.status), ["timed-out", "skipped", "queued"]);
   await call(action(third, "approve"), { method: "POST", actor: "approver", expected: 409 });
 });
+
+test("schedule ticks deduplicate, coalesce outage windows and check the owner's current grants", async t => {
+  const { call, db } = await worker(t);
+  const { api, job, workspace } = await import("./smoke.mjs");
+  const template = async () => call(api + "/job-templates", { method: "POST", expected: 201, data: job() });
+  const schedule = async target => call(api + "/schedules", { method: "POST", expected: 201, data: {
+    "workspace-id": workspace, "target-kind": "job-templates", "target-id": target.id, cron: "*/5 * * * *",
+    timezone: "America/New_York", enabled: true, answers: { dry_run: true },
+  } });
+  const first = await schedule(await template());
+  const second = await schedule(await template());
+  const tick = Date.parse(first.attributes["next-at"]);
+  const code = await build({ entryPoints: ["src/worker.ts"], bundle: true, platform: "node", format: "esm", write: false });
+  const { controller, reconcileSchedules } = await import("data:text/javascript;base64," + Buffer.from(code.outputFiles[0].text).toString("base64"));
+  // The second timer belongs to a subsequently revoked principal.
+  await db.prepare("UPDATE ansible_schedules SET owner = 'reader' WHERE id = ?").bind(second.id).run();
+  const due = tick + 15 * 60_000;
+  const clock = controller({ DB: db }, "system:clock", due);
+  await Promise.all([reconcileSchedules(clock, due), reconcileSchedules(clock, due)]);
+  const records = await call(api + "/launches?workspace-id=" + workspace);
+  assert.equal(records.length, 1);
+  assert.deepEqual(records[0].attributes.schedule, { id: first.id, occurrence: tick });
+  assert.equal((await call(api + "/schedules/" + first.id)).attributes.version, first.attributes.version + 1);
+  await call(api + "/schedules/" + first.id, { method: "PATCH", expected: 409, data: { version: first.attributes.version, enabled: false } });
+  assert.equal((await call(api + "/schedules/" + second.id)).attributes.blocked, "Workspace capability required");
+  const disabled = await call(api + "/schedules/" + second.id, { method: "PATCH", data: { enabled: false } });
+  assert.equal(disabled.attributes.enabled, false);
+});
