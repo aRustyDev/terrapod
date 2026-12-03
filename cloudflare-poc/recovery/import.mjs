@@ -20,6 +20,7 @@ async function loadBundle(dir) {
    unique(item.id);
    if (prefix === 'sv') { if (!integer(item.serial) || serials.has(item.serial) || typeof item.lineage !== 'string' || !item.lineage || !integer(item.committedAt) || !(item.deletedAt === null || integer(item.deletedAt))) throw Error('Invalid state version'); serials.add(item.serial); }
    if (!payloads.has(item.sha256)) { const bytes = await readFile(join(dir,'objects',item.sha256)); if (!bytes.length || digest(bytes) !== item.sha256) throw Error('Recovery object digest mismatch'); payloads.set(item.sha256,bytes); }
+   if (prefix === 'sv') { let state; try { state = JSON.parse(payloads.get(item.sha256).toString('utf8')); } catch { throw Error('Invalid state JSON'); } if (state.serial !== item.serial || state.lineage !== item.lineage) throw Error('State metadata mismatch'); }
   }
   if (w.currentVersionId !== null && !w.states.some(s => s.id === w.currentVersionId && s.deletedAt === null)) throw Error('Invalid current state');
  }
@@ -60,7 +61,7 @@ export async function importBundle({bundleDir,db,state,artifacts,broker}) {
  for (const w of manifest.workspaces) {
   const existing = await query(db,'SELECT id FROM workspaces WHERE id = ? OR name = ?',w.id,w.name).first();
   if (existing) { await verifyWorkspace(w,payloads,{db,state,artifacts,broker}); continue; }
-  const statements = [query(db,'INSERT INTO workspaces (id,name,lock_owner,fence,latest_version,state_diverged,created_at) VALUES (?,?,?,?,?,?,?)',w.id,w.name,w.lockOwner,w.fence,w.currentVersionId,Number(w.stateDiverged),w.createdAt)];
+  const statements = [query(db,"INSERT INTO workspaces (id,name,lock_owner,fence,latest_version,state_diverged,created_at,execution_mode) VALUES (?,?,?,?,?,?,?,'local')",w.id,w.name,w.lockOwner,w.fence,w.currentVersionId,Number(w.stateDiverged),w.createdAt)];
   for (const [items,bucket,config] of [[w.states,state,false],[w.configurations,artifacts,true]]) for (const item of items) {
    const bytes = payloads.get(item.sha256), transfer = `upl-${randomUUID()}`, material = await keyBroker(broker,'wrap',transfer);
    const objectKey = config ? `configurations/${w.id}/${item.id}/${transfer}.tps` : `${w.id}/${item.id}/${transfer}.tps`;
@@ -79,7 +80,7 @@ export async function importBundle({bundleDir,db,state,artifacts,broker}) {
 }
 async function verifyWorkspace(w,payloads,{db,state,artifacts,broker}) {
  const row = await query(db,'SELECT * FROM workspaces WHERE id = ?',w.id).first();
- if (!row || row.name !== w.name || row.latest_version !== w.currentVersionId || row.lock_owner !== w.lockOwner || row.fence !== w.fence || row.state_diverged !== Number(w.stateDiverged) || row.created_at !== w.createdAt) throw Error('Recovery workspace mismatch');
+ if (!row || row.name !== w.name || row.execution_mode !== 'local' || row.latest_version !== w.currentVersionId || row.lock_owner !== w.lockOwner || row.fence !== w.fence || row.state_diverged !== Number(w.stateDiverged) || row.created_at !== w.createdAt) throw Error('Recovery workspace mismatch');
  for (const [items,bucket,config] of [[w.states,state,false],[w.configurations,artifacts,true]]) {
   const table = config ? 'configuration_versions' : 'state_versions', rows = await all(query(db,`SELECT * FROM ${table} WHERE workspace_id = ?`,w.id));
   if (rows.length !== items.length) throw Error('Recovery version count mismatch');

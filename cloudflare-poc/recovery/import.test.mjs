@@ -23,8 +23,20 @@ test('offline import, verification, interruption retry and tampering',async () =
   let first = true; const realBatch = db.batch; db.batch = async s => {if (first) {first = false; throw Error('interrupted');} return realBatch(s);};
   await assert.rejects(importBundle(args),/interrupted/); assert.equal(sqlite.prepare('SELECT count(*) n FROM workspaces').get().n,0);
   await importBundle(args); await importBundle(args); await verifyBundle(args);
+  manifest.workspaces[0].states[0].serial = 2; await writeFile(join(dir,'manifest.json'),JSON.stringify(manifest)); await assert.rejects(verifyBundle(args),/State metadata mismatch/);
+  manifest.workspaces[0].states[0].serial = 1; manifest.workspaces[0].states[0].lineage = 'wrong'; await writeFile(join(dir,'manifest.json'),JSON.stringify(manifest)); await assert.rejects(verifyBundle(args),/State metadata mismatch/);
+  manifest.workspaces[0].states[0].lineage = 'abc'; await writeFile(join(dir,'manifest.json'),JSON.stringify(manifest));
   const row = sqlite.prepare('SELECT object_key FROM state_versions').get(); state.objects.set(row.object_key,Buffer.from('tampered')); await assert.rejects(verifyBundle(args),/envelope/i);
  } finally {sqlite.close(); await rm(dir,{recursive:true,force:true});}
 });
 
 test('envelope spans frames and authenticates terminator',() => { const key=randomBytes(32).toString('base64url'), value=randomBytes(65537), encrypted=encryptEnvelope(value,key); assert.deepEqual(decryptEnvelope(encrypted,key),value); assert.throws(() => decryptEnvelope(encrypted.subarray(0,-1),key)); });
+
+test('PoC download decoder reads imported envelope', async () => {
+ const { plaintext } = await import('../src/envelope.ts');
+ for (const length of [1,65536,65537]) {
+  const key = randomBytes(32).toString('base64url'), bytes = randomBytes(length), encrypted = encryptEnvelope(bytes,key);
+  const stream = new ReadableStream({start(controller) { controller.enqueue(encrypted); controller.close(); }});
+  assert.deepEqual(Buffer.from(await new Response(plaintext(stream,key,length)).arrayBuffer()),bytes);
+ }
+});
