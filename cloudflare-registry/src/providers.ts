@@ -35,7 +35,7 @@ async function verifySignature(manifest:string, sig:Uint8Array, keys:Row[]):Prom
  } catch { /* try next registered key */ }
  throw new HttpError(422,'Signature did not verify against a registered key');
 }
-async function metadataGrant(request:Request, env:RegistryEnv, data:Uint8Array, kind:string):Promise<string> {
+async function metadataGrant(request:Request, env:RegistryEnv, data:Uint8Array<ArrayBuffer>, kind:string):Promise<string> {
  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',data));
  const hex=Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
  const key=`providers/metadata/${kind}/${hex}`;
