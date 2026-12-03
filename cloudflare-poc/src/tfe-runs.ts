@@ -56,6 +56,7 @@ async function runDocument(run: TfeRun, authorize: RunAuthorization) {
     "updated-at": new Date(run.updated_at * 1000).toISOString(),
     "plan-only": run.plan_only === 1,
     "save-plan": run.save_plan === 1,
+    "is-destroy": run.is_destroy === 1,
     "has-changes": run.has_changes === null || run.has_changes === undefined ? null : Boolean(run.has_changes),
     actions: { "is-confirmable": planned, "is-cancelable": cancellable, "is-discardable": planned },
     permissions: { "can-apply": planned && canApply, "can-cancel": cancellable && canCancel,

@@ -1047,6 +1047,15 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
       const workspaceID = string(ws.id, /^ws-[a-f0-9-]{36}$/, "workspace id");
       if (ws.type !== "workspaces") throw new HttpError(422, "Invalid workspace relationship");
       await authorize(workspaceID, "plan");
+      const attributes = record(data.attributes ?? {});
+      const supported = ["plan-only", "message", "target-addrs", "replace-addrs", "refresh", "refresh-only"];
+      for (const [name, value] of Object.entries(attributes)) {
+        if (supported.includes(name) || (name === "configure-after-apply" && value === false)) continue;
+        throw new HttpError(422, "Unsupported browser run option: " + name);
+      }
+      if (Object.keys(relationships).some(name => name !== "workspace")) {
+        throw new HttpError(422, "Browser runs use the workspace's latest committed configuration");
+      }
       const cv = await env.DB.prepare("SELECT id FROM configuration_versions WHERE workspace_id = ? AND status = 'uploaded' AND uploaded_at IS NOT NULL AND speculative = 0 ORDER BY uploaded_at DESC, created_at DESC, id DESC LIMIT 1").bind(workspaceID).first<{id:string}>();
       if (!cv) throw new HttpError(409, "No committed configuration version available");
       relationships["configuration-version"] = {data:{type:"configuration-versions",id:cv.id}};
