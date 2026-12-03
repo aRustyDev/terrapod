@@ -7,3 +7,10 @@ export function routesToControl(url) {
     path === "/v2" || path.startsWith("/v2/") ||
     (path === "/login" && url.searchParams.has("cli_state"));
 }
+
+export function dispatch(request, control, render) {
+  if (routesToControl(new URL(request.url))) {
+    return control.fetch(new Request(request, { redirect: "manual" }));
+  }
+  return render(request);
+}
