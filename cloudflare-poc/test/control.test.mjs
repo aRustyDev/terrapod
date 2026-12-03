@@ -1451,5 +1451,11 @@ test("cold recovery restores stock OpenTofu read and write locally (#52)", {
   const key = await (await broker.fetch("https://broker/unwrap", {method:"POST",body:JSON.stringify({context:row.upload_id,wrapped:transfer.wrapped_key})})).json();
   const object = await storage.get(row.object_key); const restored = JSON.parse(decryptEnvelope(Buffer.from(await object.arrayBuffer()), key.key));
   assert.equal(restored.outputs.recovery.value, "restored-write");
-  console.log(JSON.stringify({ scenario: "local-miniflare-cold-recovery", faultToFirstReadMs: Math.round(firstReadMs), faultToFirstWriteMs: Math.round(firstWriteMs), excludes: "worker and gateway startup" }));
+  const verifiedReadbackMs = performance.now() - fault;
+  const evidence = { scenario: "local-miniflare-cold-recovery", faultToFirstReadMs: Math.round(firstReadMs),
+    faultToFirstWriteMs: Math.round(firstWriteMs), faultToVerifiedReadbackMs: Math.round(verifiedReadbackMs),
+    fault: "missing target workspace immediately before import", excludes: "worker and gateway startup and bundle creation",
+    rpo: "unmeasured: fixture has no independently acknowledged source write" };
+  console.log(JSON.stringify(evidence));
+  if (process.env.TP_RECOVERY_EVIDENCE_PATH) await writeFile(process.env.TP_RECOVERY_EVIDENCE_PATH, JSON.stringify(evidence, null, 2) + "\n", { mode: 0o600 });
 });
