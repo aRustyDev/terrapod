@@ -1413,3 +1413,68 @@ test("a real SOPS document is resolved only by its bound active apply lease", {
   assert.equal(audit.secret_version, version.id);
   assert.equal(JSON.stringify(audit).includes(values.private_value), false);
 });
+
+test("real SOPS resolves the exact version per managed phase and denies configure bindings", {
+  skip: !process.env.TP_SOPS_BIN, timeout: 40_000,
+}, async () => {
+  const ws = await newWorkspace("phase-sops");
+  const other = await newWorkspace("phase-sops-other");
+  const workspace = "/api/v1/workspaces/" + ws;
+  const { recipient } = await (await request("/api/v1/secrets/recipient")).json();
+  const fixture = join(sandbox, "phase-sops.json");
+  const protectedValue = () => "synthetic-" + randomBytes(16).toString("hex");
+  const planValue = protectedValue(), applyValue = protectedValue(), rotatedValue = protectedValue();
+  async function version(delivery, payload) {
+    await writeFile(fixture, JSON.stringify(payload), { mode: 0o600 });
+    const { stdout: document } = await run(process.env.TP_SOPS_BIN, ["--encrypt", "--age", recipient, fixture]);
+    return (await attributes(await request(workspace + "/secret-versions", "POST", {
+      name: "same-name", delivery, document,
+    }), 201)).id;
+  }
+  const planVersion = await version("plan-env", { CLOUDFLARE_API_TOKEN: planValue });
+  const applyVersion = await version("apply-env", { CLOUDFLARE_API_TOKEN: applyValue });
+  const configureVersion = await version("configure-credentials", { ansible_vault_auth: { fixture: { password: protectedValue() } } });
+  const configuration = 'resource "terraform_data" "fixture" { input = "fixture" }';
+  const create = (input, at = workspace) => request(at + "/managed-runs", "POST", { configuration, ...input });
+  assert.equal((await create({ "plan-secret": configureVersion })).status, 409);
+  assert.equal((await create({ "apply-secret": configureVersion })).status, 409);
+  assert.equal((await create({ "plan-secret": planVersion, "runner-policy": "private" })).status, 409);
+  assert.equal((await create({ "plan-secret": planVersion }, "/api/v1/workspaces/" + other)).status, 409);
+  const managed = await attributes(await create({ "plan-secret": planVersion, "apply-secret": applyVersion }), 201);
+  await version("plan-env", { CLOUDFLARE_API_TOKEN: rotatedValue });
+  const unrelated = await attributes(await create({}, "/api/v1/workspaces/" + other), 201);
+  async function claim(runID, phase) {
+    const response = await fetch(control + "/internal/runner/claim", { method: "POST", headers: {
+      authorization: "Bearer " + runnerToken, "x-terrapod-run": runID, "x-terrapod-phase": phase,
+    } });
+    assert.equal(response.status, 200);
+    return (await response.json()).token;
+  }
+  const path = "/internal/runner/runs/" + managed.id + "/";
+  const unrelatedToken = await claim(unrelated.id, "plan");
+  assert.equal((await request(path + "secrets", "GET", undefined, unrelatedToken)).status, 401);
+  const planToken = await claim(managed.id, "plan");
+  const planSecrets = await request(path + "secrets", "GET", undefined, planToken);
+  assert.equal(planSecrets.status, 200);
+  assert.equal(planSecrets.headers.get("x-terrapod-secret-delivery"), "plan-env");
+  assert.equal((await planSecrets.json()).CLOUDFLARE_API_TOKEN === planValue, true);
+  const plan = await fetch(control + path + "plan", { method: "PUT", body: "synthetic plan", headers: {
+    authorization: "Bearer " + planToken,
+  } });
+  assert.equal(plan.status, 200);
+  const { digest } = await plan.json();
+  const action = "/api/v1/runs/" + managed.id + "/actions/apply";
+  assert.equal((await request(action, "POST", { "plan-digest": digest })).status, 200);
+  const applyToken = await claim(managed.id, "apply");
+  assert.equal((await request(path + "secrets", "GET", undefined, planToken)).status, 401);
+  const applySecrets = await request(path + "secrets", "GET", undefined, applyToken);
+  assert.equal(applySecrets.status, 200);
+  assert.equal(applySecrets.headers.get("x-terrapod-secret-delivery"), "apply-env");
+  assert.equal((await applySecrets.json()).CLOUDFLARE_API_TOKEN === applyValue, true);
+  await db.prepare("UPDATE managed_runs SET lease_expires=unixepoch() WHERE id=?").bind(managed.id).run();
+  assert.equal((await request(path + "secrets", "GET", undefined, applyToken)).status, 401);
+  const { results } = await db.prepare("SELECT * FROM secret_delivery_audit WHERE run_id=? ORDER BY rowid").bind(managed.id).all();
+  assert.deepEqual(results.map(row => [row.phase, row.secret_version]), [["plan", planVersion], ["apply", applyVersion]]);
+  assert.notEqual(results[0].attempt_nonce, results[1].attempt_nonce);
+  assert.equal([planValue, applyValue, rotatedValue, planToken, applyToken].some(value => JSON.stringify(results).includes(value)), false);
+});
