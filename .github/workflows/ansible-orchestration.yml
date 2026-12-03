@@ -1,0 +1,25 @@
+name: Ansible orchestration
+on:
+  pull_request:
+    branches: [codex/ansible-integration]
+  push:
+    branches: [codex/ansible-integration]
+permissions:
+  contents: read
+jobs:
+  controller:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ansible-orchestration
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: ansible-orchestration/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

@@ -1,0 +1,18 @@
+{
+  "name": "terrapod-ansible-orchestration",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {"typecheck": "tsc --noEmit", "test": "node --test test/*.test.mjs", "build": "cf build"},
+  "engines": {"node": ">=26.12.0"},
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.8",
+    "@cloudflare/workers-types": "5.20261201.1",
+    "@types/node": "^24.0.0",
+    "cf": "1.0.0-rc.7",
+    "esbuild": "^0.27.0",
+    "miniflare": "5.20261118.0-beta",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1"
+  }
+}
