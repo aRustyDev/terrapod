@@ -2,7 +2,7 @@ name: Cloudflare Ansible
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, codex/ansible-controller]
     paths:
       - cloudflare-poc/**
       - .github/workflows/cloudflare-ansible.yml
@@ -36,6 +36,10 @@ jobs:
         with:
           go-version-file: cloudflare-poc/transfer/go.mod
           cache: false
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: '1.12.4'
+          tofu_wrapper: false
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: TP_TOFU_BIN="$(command -v tofu)" npm test
