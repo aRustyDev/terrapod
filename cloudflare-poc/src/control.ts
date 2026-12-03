@@ -909,7 +909,8 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
         " AND s.workspace_id = r.workspace_id AND ((r.status = 'planning' AND s.delivery = 'plan-env')" +
         " OR (r.status = 'applying' AND s.delivery IN ('legacy-apply','apply-env')))" +
         " WHERE r.id = ? AND r.lease_hash = ? AND r.lease_nonce = ? AND r.lease_expires > unixepoch()" +
-        " AND r.status IN ('planning','applying') AND w.deleted_at IS NULL AND w.lock_owner = 'run:' || r.id" +
+        " AND r.status IN ('planning','applying') AND w.deleted_at IS NULL AND w.state_diverged = 0" +
+        " AND (w.lock_owner = 'run:' || r.id OR (r.status = 'planning' AND r.save_plan = 1 AND r.plan_secret_version IS NULL))" +
         " AND (CASE r.status WHEN 'planning' THEN r.plan_secret_version ELSE r.secret_version END IS NULL OR s.id IS NOT NULL)",
         bindings: [run.id, run.lease_hash, run.lease_nonce] });
     }

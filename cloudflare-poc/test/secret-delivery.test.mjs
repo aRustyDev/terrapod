@@ -46,3 +46,18 @@ test("denial, absent binding, digest mismatch, and unsafe environment fail close
   f = fixture({ PATH: "bad" });
   await assert.rejects(resolveSecretDelivery(f.env, f.selector), error => error.status === 503);
 });
+
+test("an attempt revoked while reading R2 does not invoke the broker", async () => {
+  const { db, env, selector } = fixture();
+  const get = env.SECRET_DOCS.get;
+  env.SECRET_DOCS.get = async key => {
+    const doc = await get(key);
+    db.exec("UPDATE active SET enabled=0");
+    return doc;
+  };
+  let decrypted = false;
+  env.BROKER.fetch = async () => { decrypted = true; return Response.json({}); };
+  await assert.rejects(resolveSecretDelivery(env, selector), error => error.status === 409);
+  assert.equal(decrypted, false);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM secret_delivery_audit").get().n, 0);
+});

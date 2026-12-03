@@ -83,12 +83,12 @@ export async function admitRun(request: Request, env: RunEnv, workspaceID: strin
     " AND (? NOT LIKE 'usr-%' OR EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
     " WHERE g.principal_id = ? AND g.workspace_id = w.id AND g.capability = 'run:plan' AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch()))" +
     " AND (? IS NULL OR EXISTS" +
-    " (SELECT 1 FROM secret_versions s WHERE s.id = ? AND s.workspace_id = w.id AND (s.delivery = 'legacy-apply' OR (s.delivery = 'apply-env' AND ? = 1))))" +
-    " AND (? IS NULL OR (? = 1 AND EXISTS (SELECT 1 FROM secret_versions s WHERE s.id = ? AND s.workspace_id = w.id AND s.delivery = 'plan-env'))) RETURNING *",
-  ).bind(id, actor, now(), now(), secret, policy, planSecret, workspaceID, policy, actor, actor, tokenHash ?? null, secret, secret, allowTyped ? 1 : 0, planSecret, allowTyped ? 1 : 0, planSecret).first<Run>();
+    " (SELECT 1 FROM secret_versions s WHERE s.id = ? AND s.workspace_id = w.id AND (s.delivery = 'legacy-apply' OR (s.delivery = 'apply-env' AND ? = 1 AND ? = 'hosted'))))" +
+    " AND (? IS NULL OR (? = 1 AND ? = 'hosted' AND EXISTS (SELECT 1 FROM secret_versions s WHERE s.id = ? AND s.workspace_id = w.id AND s.delivery = 'plan-env'))) RETURNING *",
+  ).bind(id, actor, now(), now(), secret, policy, planSecret, workspaceID, policy, actor, actor, tokenHash ?? null, secret, secret, allowTyped ? 1 : 0, policy, planSecret, allowTyped ? 1 : 0, policy, planSecret).first<Run>();
   if (!run) {
     await env.ARTIFACTS.delete(id + "/main.tf");
-    throw new HttpError(409, "Workspace or apply secret cannot admit a managed run");
+    throw new HttpError(409, "Workspace or secret version cannot admit a managed run");
   }
   const response = runResource(run);
   return new Response(response.body, { status: 201, headers: response.headers });

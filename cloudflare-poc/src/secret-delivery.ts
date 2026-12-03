@@ -22,10 +22,10 @@ function validate(value: unknown, delivery: string): void {
   for (const [kind, entries] of Object.entries(value)) {
     if (!object(entries)) throw new HttpError(503, "Invalid secret payload");
     for (const [name, fields] of Object.entries(entries)) {
-      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name) || !object(fields) ||
+      if (!/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(name) || !object(fields) ||
           Object.entries(fields).some(([key, val]) => typeof val !== "string" ||
             !(kind === "ansible_machine_auth" ? ["private_key", "password", "become_password"] : ["password"]).includes(key)) ||
-          (kind === "ansible_vault_auth" && typeof fields.password !== "string"))
+          (kind === "ansible_vault_auth" ? !fields.password : !fields.private_key && !fields.password))
         throw new HttpError(503, "Invalid secret payload");
     }
   }
@@ -33,7 +33,8 @@ function validate(value: unknown, delivery: string): void {
 
 /** The selector is trusted SQL and must itself enforce current authorization. */
 export async function resolveSecretDelivery(env: Pick<import("./control").ControlEnv, "DB" | "SECRET_DOCS" | "BROKER">, selector: Selector): Promise<Response> {
-  const selected = await env.DB.prepare(selector.sql).bind(...selector.bindings).first<Selection>();
+  const select = () => env.DB.prepare(selector.sql).bind(...selector.bindings).first<Selection>();
+  const selected = await select();
   if (!selected) throw new HttpError(403, "Secret delivery is not authorized");
   if (!selected.secret_version) return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
   if (!selected.delivery || !selected.attempt_nonce) throw new HttpError(403, "Secret delivery is not authorized");
@@ -42,6 +43,12 @@ export async function resolveSecretDelivery(env: Pick<import("./control").Contro
   const document = await doc.text();
   if (selected.ciphertext_sha256 !== null && hash(document).toString("hex") !== selected.ciphertext_sha256)
     throw new HttpError(503, "Bound secret version unavailable");
+  const current = await select();
+  if (!current || current.workspace_id !== selected.workspace_id || current.run_id !== selected.run_id ||
+      current.phase !== selected.phase || current.attempt_nonce !== selected.attempt_nonce ||
+      current.fence !== selected.fence || current.secret_version !== selected.secret_version ||
+      current.delivery !== selected.delivery || current.ciphertext_sha256 !== selected.ciphertext_sha256)
+    throw new HttpError(409, "Lease moved before secret delivery");
   let response: Response;
   try {
     response = await env.BROKER.fetch("https://broker/sops/decrypt", { method: "POST", body: JSON.stringify({ document }), signal: AbortSignal.timeout(10_000) });
