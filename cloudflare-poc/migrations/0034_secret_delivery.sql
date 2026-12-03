@@ -12,3 +12,12 @@ CREATE TABLE secret_delivery_audit (
   ciphertext_sha256 TEXT,
   accessed_at INTEGER NOT NULL
 );
+
+-- Keep the original apply-access view current for existing consumers.
+CREATE TRIGGER secret_delivery_legacy_access AFTER INSERT ON secret_delivery_audit
+WHEN NEW.delivery = 'legacy-apply'
+BEGIN
+  INSERT INTO secret_access (run_id, secret_version, accessed_at)
+  VALUES (NEW.run_id, NEW.secret_version, NEW.accessed_at)
+  ON CONFLICT(run_id, secret_version) DO UPDATE SET accessed_at = excluded.accessed_at;
+END;
