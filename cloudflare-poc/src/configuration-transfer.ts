@@ -18,7 +18,7 @@ async function transfer(env: ControlEnv, version: string, id: string): Promise<T
 
 async function uploadURL(request: Request, env: ControlEnv, row: Transfer): Promise<string> {
   if (env.LOCAL_STAGING === "true") {
-    return new URL(`/internal/configurations/${row.configuration_id}/stage/${row.id}`, env.PUBLIC_URL ?? request.url).href;
+    return new URL(`/internal/configurations/${row.configuration_id}/stage/${row.id}`, (env.FIXTURE_HTTP_TRANSFERS === "true" ? env.TRANSFER_URL : undefined) ?? env.PUBLIC_URL ?? request.url).href;
   }
   if (!env.R2_ACCOUNT_ID || !env.R2_STAGING_BUCKET || !env.R2_STAGING_ACCESS_KEY_ID || !env.R2_STAGING_SECRET_ACCESS_KEY) {
     throw new HttpError(503, "Staging signer unavailable");

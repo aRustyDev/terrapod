@@ -9,7 +9,7 @@ type Transfer = {id:string;run_id:string;phase:string;kind:string;nonce:string;t
   staging_key:string;object_key:string;wrapped_key:string;expires_at:number;committed_at:number|null};
 
 async function uploadURL(request: Request, env: ControlEnv, row: Transfer): Promise<string> {
-  if (env.LOCAL_STAGING === "true") return new URL(`/internal/upstream-artifacts/${row.run_id}/${row.kind}/stage/${row.id}`,env.PUBLIC_URL ?? request.url).href;
+  if (env.LOCAL_STAGING === "true") return new URL(`/internal/upstream-artifacts/${row.run_id}/${row.kind}/stage/${row.id}`,(env.FIXTURE_HTTP_TRANSFERS === "true" ? env.TRANSFER_URL : undefined) ?? env.PUBLIC_URL ?? request.url).href;
   if (!env.R2_ACCOUNT_ID || !env.R2_STAGING_BUCKET || !env.R2_STAGING_ACCESS_KEY_ID || !env.R2_STAGING_SECRET_ACCESS_KEY) throw new HttpError(503,"Staging signer unavailable");
   const signer = new AwsClient({accessKeyId:env.R2_STAGING_ACCESS_KEY_ID,secretAccessKey:env.R2_STAGING_SECRET_ACCESS_KEY,sessionToken:env.R2_STAGING_SESSION_TOKEN,service:"s3",region:"auto"});
   const url = new URL(`https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${env.R2_STAGING_BUCKET}/${row.staging_key}`);

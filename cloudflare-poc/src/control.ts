@@ -425,7 +425,7 @@ function stageKey(sv: StateVersion, transfer: Transfer): string {
 
 async function storageGrant(request: Request, env: ControlEnv, sv: StateVersion, transfer: Transfer): Promise<string> {
   if (env.LOCAL_STAGING === "true") {
-    return new URL("/internal/transfers/" + sv.id + "/stage/" + transfer.id, endpoint(request, env.PUBLIC_URL)).href;
+    return new URL("/internal/transfers/" + sv.id + "/stage/" + transfer.id, endpoint(request, (env.FIXTURE_HTTP_TRANSFERS === "true" ? env.TRANSFER_URL : undefined) ?? env.PUBLIC_URL)).href;
   }
   if (!env.R2_STAGING_ACCESS_KEY_ID || !env.R2_STAGING_SECRET_ACCESS_KEY ||
       !env.R2_STAGING_BUCKET || !env.R2_ACCOUNT_ID) throw new HttpError(503, "Staging signer unavailable");
