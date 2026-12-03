@@ -219,13 +219,13 @@ export async function tfeRunRoutes(request: Request, env: ControlEnv, path: stri
     return runEvents(env, run);
   }
   if (parts.length === 1 && parts[0] === "runs" && request.method === "POST") {
-    const data = record((await body(request)).data);
+    const data = record((await body(request.clone())).data);
     const relationships = record(data.relationships);
     const workspace = record(record(relationships.workspace).data);
     const workspaceID = string(workspace.id, /^ws-[a-f0-9-]{36}$/, "workspace id");
     if (workspace.type !== "workspaces") throw new HttpError(422, "Invalid workspace relationship");
     await authorize(workspaceID, "plan");
-    const created = await admitConfiguredRun(data, env, workspaceID, actor, tokenHash);
+    const created = await admitConfiguredRun(request, env, workspaceID, actor, tokenHash);
     const result = await created.json<{ data: { id: string } }>();
     return json(await runDocument(await runByID(env, result.data.id), authorize), 201);
   }
