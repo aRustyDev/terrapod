@@ -65,3 +65,45 @@ test('digest mismatch does not publish bytes', async () => {
   assert.equal((await call('pypi/simple/bad/bad.whl')).status, 502);
   assert.equal(objects.size, 0);
 });
+
+test('Go proxy mirrors checksum bytes and serves cached modules when sealed', async () => {
+  const { env, routes, calls, call } = setup();
+  routes.set('https://proxy.golang.org/example.org/lib/@v/list', () => new Response('v1.2.3\n'));
+  routes.set('https://proxy.golang.org/example.org/lib/@v/v1.2.3.zip', () => new Response('zip'));
+  routes.set('https://sum.golang.org/lookup/example.org/lib@v1.2.3', () => new Response('signed lookup'));
+  routes.set('https://sum.golang.org/tile/8/0/x001', () => new Response(new Uint8Array([0, 255, 128, 13])));
+  assert.equal((await call('go/sumdb/sum.golang.org/supported')).status, 200);
+  assert.equal((await call('go/example.org/lib/@v/list')).status, 200);
+  assert.equal((await call('go/example.org/lib/@v/v1.2.3.zip')).status, 302);
+  assert.equal((await call('go/sumdb/sum.golang.org/lookup/example.org/lib@v1.2.3')).status, 200);
+  assert.deepEqual([...new Uint8Array(await (await call('go/sumdb/sum.golang.org/tile/8/0/x001')).arrayBuffer())], [0, 255, 128, 13]);
+  env.CACHE_ONLY = 'true'; const before = calls.length;
+  assert.equal((await call('go/example.org/lib/@v/v1.2.3.zip')).status, 302);
+  assert.deepEqual([...new Uint8Array(await (await call('go/sumdb/sum.golang.org/tile/8/0/x001')).arrayBuffer())], [0, 255, 128, 13]);
+  assert.equal((await call('go/sumdb/sum.golang.org/tile/8/0/missing')).status, 404);
+  assert.equal(calls.length, before);
+});
+
+test('NuGet uses registration hash and filters sealed versions', async () => {
+  const { env, routes, calls, objects, call } = setup();
+  routes.set('https://api.nuget.org/v3-flatcontainer/foo/index.json', () => Response.json({ versions: ['1.0.0', '2.0.0'] }));
+  routes.set('https://api.nuget.org/v3/registration5-gz-semver2/foo/1.0.0.json', () => Response.json({ catalogEntry: { packageHashAlgorithm: 'SHA512', packageHash: hash('sha512', 'nupkg', 'base64') } }));
+  routes.set('https://api.nuget.org/v3-flatcontainer/foo/1.0.0/foo.1.0.0.nupkg', () => new Response('nupkg'));
+  const service = await (await call('nuget/index.json')).json();
+  assert.equal(service.resources[0]['@type'], 'PackageBaseAddress/3.0.0');
+  assert.equal((await call('nuget/flat/foo/index.json')).status, 200);
+  assert.equal((await call('nuget/flat/foo/1.0.0/foo.1.0.0.nupkg')).status, 302);
+  assert.equal(objects.size, 1); env.CACHE_ONLY = 'true'; const before = calls.length;
+  assert.deepEqual((await (await call('nuget/flat/foo/index.json')).json()).versions, ['1.0.0']);
+  assert.equal((await call('nuget/flat/foo/1.0.0/foo.1.0.0.nupkg')).status, 302);
+  assert.equal((await call('nuget/flat/foo/2.0.0/foo.2.0.0.nupkg')).status, 404);
+  assert.equal(calls.length, before);
+});
+
+test('NuGet rejects mismatched package hashes', async () => {
+  const { routes, objects, call } = setup();
+  routes.set('https://api.nuget.org/v3/registration5-gz-semver2/foo/1.0.0.json', () => Response.json({ catalogEntry: { packageHashAlgorithm: 'SHA512', packageHash: hash('sha512', 'expected', 'base64') } }));
+  routes.set('https://api.nuget.org/v3-flatcontainer/foo/1.0.0/foo.1.0.0.nupkg', () => new Response('wrong'));
+  assert.equal((await call('nuget/flat/foo/1.0.0/foo.1.0.0.nupkg')).status, 502);
+  assert.equal(objects.size, 0);
+});

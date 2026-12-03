@@ -77,9 +77,10 @@ async function artifact(request: Request, env: RegistryEnv, ecosystem: Ecosystem
 }
 export async function packageRoutes(request: Request, env: RegistryEnv): Promise<Response | null> {
   const url = new URL(request.url);
-  const match = /^\/api\/(?:v1|v2|terrapod\/v1)\/package-cache\/(pypi|npm)\/(.+)$/.exec(url.pathname);
+  const match = /^\/api\/(?:v1|v2|terrapod\/v1)\/package-cache\/(pypi|npm|go|nuget)\/(.+)$/.exec(url.pathname);
   if (!match || request.method !== 'GET') return null;
   await principal(request, env, 'either');
+  if (match[1] === 'go' || match[1] === 'nuget') return extendedRoutes(request, env, match[1], match[2]);
   const ecosystem = match[1] as Ecosystem;
   let tail: string;
   try { tail = decodeURIComponent(match[2]); } catch { throw new HttpError(400, 'Invalid package path'); }
@@ -123,4 +124,98 @@ export async function packageRoutes(request: Request, env: RegistryEnv): Promise
   const tags = Object.fromEntries(Object.entries(doc['dist-tags'] || {}).filter(([, version]) => typeof version === 'string' && version in rewritten));
   if (!tags.latest && Object.keys(rewritten).length) tags.latest = Object.keys(rewritten).sort().at(-1)!;
   return Response.json({ ...doc, versions: rewritten, 'dist-tags': tags });
+}
+
+async function bounded(response: Response): Promise<string> {
+  if (!response.ok) throw new HttpError(response.status === 404 ? 404 : 502, 'Upstream document unavailable');
+  const reader = response.body?.getReader(), decoder = new TextDecoder();
+  let text = '', size = 0;
+  try {
+    while (reader) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > maxIndex) throw new HttpError(502, 'Document too large'); text += decoder.decode(value, { stream: true }); }
+    return text + decoder.decode();
+  } catch (e) { await reader?.cancel(); throw e; } finally { reader?.releaseLock(); }
+}
+async function cachedDocument(env: RegistryEnv, eco: string, name: string, url: URL): Promise<string> {
+  if (sealed(env)) {
+    const row = await env.DB.prepare('SELECT document FROM package_indexes WHERE ecosystem = ? AND name = ?').bind(eco, name).first<{ document: string }>();
+    if (!row) throw new HttpError(404, 'Document is not cached and registry is sealed');
+    return row.document;
+  }
+  const text = await bounded(await upstreamFetch(env, url));
+  await env.DB.prepare('INSERT INTO package_indexes (ecosystem, name, document) VALUES (?, ?, ?) ON CONFLICT(ecosystem, name) DO UPDATE SET document = excluded.document').bind(eco, name, text).run();
+  return text;
+}
+async function checksumDocument(env: RegistryEnv, name: string): Promise<Uint8Array> {
+  if (sealed(env)) {
+    const row = await env.DB.prepare('SELECT document FROM package_indexes WHERE ecosystem = ? AND name = ?').bind('go-sumdb', name).first<{ document: string }>();
+    if (!row) throw new HttpError(404, 'Checksum document is not cached and registry is sealed');
+    return Buffer.from(row.document, 'base64');
+  }
+  const response = await upstreamFetch(env, new URL(`https://sum.golang.org/${name}`));
+  if (!response.ok) throw new HttpError(response.status === 404 ? 404 : 502, 'Checksum document unavailable');
+  const reader = response.body?.getReader(), chunks: Uint8Array[] = [];
+  let size = 0;
+  try { while (reader) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > maxIndex) throw new HttpError(502, 'Checksum document too large'); chunks.push(value); } }
+  catch (e) { await reader?.cancel(); throw e; } finally { reader?.releaseLock(); }
+  const bytes = Buffer.concat(chunks);
+  await env.DB.prepare('INSERT INTO package_indexes (ecosystem, name, document) VALUES (?, ?, ?) ON CONFLICT(ecosystem, name) DO UPDATE SET document = excluded.document').bind('go-sumdb', name, bytes.toString('base64')).run();
+  return bytes;
+}
+async function extendedFile(request: Request, env: RegistryEnv, eco: string, name: string, filename: string, url: URL, digest?: { algorithm: string; value: string }): Promise<Response> {
+  const row = await env.DB.prepare('SELECT filename, object_key, digest FROM package_files WHERE ecosystem = ? AND name = ? AND filename = ?').bind(eco, name, filename).first<FileRow>();
+  if (row && await env.ARTIFACTS.head(row.object_key)) return Response.redirect(await downloadURL(request, env, row.object_key), 302);
+  if (sealed(env)) throw new HttpError(404, 'Package file is not cached and registry is sealed');
+  const response = await upstreamFetch(env, url);
+  if (!response.ok || !response.body) throw new HttpError(response.status === 404 ? 404 : 502, 'Package file unavailable');
+  const key = `packages/${eco}/${crypto.randomUUID()}`;
+  const hash = digest && createHash(digest.algorithm);
+  const stream = hash ? response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, controller) { hash.update(chunk); controller.enqueue(chunk); } })) : response.body;
+  await stageBody(stream, env.ARTIFACTS, key, { maxBytes: 512 * 1024 * 1024, contentType: 'application/octet-stream' });
+  if (hash && hash.digest('hex') !== digest!.value) { await env.ARTIFACTS.delete(key); throw new HttpError(502, 'Package digest mismatch'); }
+  // Go proxy publishes no file digest; Go clients verify against go.sum or sumdb.
+  await env.DB.prepare('INSERT INTO package_files (ecosystem, name, filename, object_key, digest) VALUES (?, ?, ?, ?, ?) ON CONFLICT(ecosystem, name, filename) DO UPDATE SET object_key = excluded.object_key, digest = excluded.digest').bind(eco, name, filename, key, digest ? `${digest.algorithm}:${digest.value}` : 'go-client-sumdb').run();
+  return Response.redirect(await downloadURL(request, env, key), 302);
+}
+async function extendedRoutes(request: Request, env: RegistryEnv, eco: 'go' | 'nuget', path: string): Promise<Response> {
+  let decoded: string;
+  try { decoded = decodeURIComponent(path); } catch { throw new HttpError(400, 'Invalid package path'); }
+  if (eco === 'go') {
+    if (decoded === 'sumdb/sum.golang.org/supported') return new Response('');
+    if (decoded.startsWith('sumdb/')) {
+      const m = /^sumdb\/sum\.golang\.org\/((?:lookup|tile)\/[A-Za-z0-9!._~+@\/-]+)$/.exec(decoded);
+      if (!m || m[1].split('/').some(p => !p || p === '.' || p === '..')) throw new HttpError(404, 'Checksum document not found');
+      return new Response(await checksumDocument(env, m[1]), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    }
+    const m = /^(.+)\/(@latest|@v\/list|@v\/(v[A-Za-z0-9._+-]+)\.(info|mod|zip))$/.exec(decoded);
+    if (!m || !/^[A-Za-z0-9!._~/-]+$/.test(m[1]) || m[1].split('/').some(p => !p || p === '.' || p === '..')) throw new HttpError(404, 'Go module not found');
+    const [, name, target] = m, upstream = new URL(`https://proxy.golang.org/${name}/${target}`);
+    if (target === '@latest' || target === '@v/list') return new Response(await cachedDocument(env, 'go', `${name}/${target}`, upstream), { headers: { 'Content-Type': target === '@latest' ? 'application/json' : 'text/plain; charset=utf-8' } });
+    return extendedFile(request, env, 'go', name, target.slice(3), upstream);
+  }
+  const requestURL = new URL(request.url);
+  if (decoded === 'index.json') return Response.json({ version: '3.0.0', resources: [{ '@id': `${requestURL.origin}${requestURL.pathname.replace(/\/index\.json$/, '')}/flat/`, '@type': 'PackageBaseAddress/3.0.0', comment: 'Base URL of where NuGet packages are stored.' }] });
+  const m = /^flat\/([A-Za-z0-9._-]+)\/(index\.json|([0-9][A-Za-z0-9.+-]*)\/([^/]+))$/.exec(decoded);
+  if (!m || m[1].includes('..')) throw new HttpError(404, 'NuGet package not found');
+  const id = m[1].toLowerCase();
+  if (m[2] === 'index.json') {
+    const text = await cachedDocument(env, 'nuget', id, new URL(`https://api.nuget.org/v3-flatcontainer/${id}/index.json`));
+    if (!sealed(env)) return new Response(text, { headers: { 'Content-Type': 'application/json' } });
+    let versions: string[];
+    try { versions = JSON.parse(text).versions; if (!Array.isArray(versions)) throw new Error(); } catch { throw new HttpError(502, 'Invalid NuGet versions'); }
+    const files = await getFiles(env, 'nuget' as Ecosystem, id);
+    const available = new Set((await Promise.all(files.map(async f => await env.ARTIFACTS.head(f.object_key) ? f.filename : null))).filter(Boolean));
+    return Response.json({ versions: versions.filter(v => typeof v === 'string' && available.has(`${id}.${v.toLowerCase()}.nupkg`)) });
+  }
+  const version = m[3].toLowerCase(), filename = `${id}.${version}.nupkg`;
+  if (m[4].toLowerCase() !== filename) throw new HttpError(404, 'NuGet package not found');
+  const cached = await env.DB.prepare('SELECT filename, object_key, digest FROM package_files WHERE ecosystem = ? AND name = ? AND filename = ?').bind('nuget', id, filename).first<FileRow>();
+  if (cached && await env.ARTIFACTS.head(cached.object_key)) return Response.redirect(await downloadURL(request, env, cached.object_key), 302);
+  if (sealed(env)) throw new HttpError(404, 'Package file is not cached and registry is sealed');
+  let entry = JSON.parse(await bounded(await upstreamFetch(env, new URL(`https://api.nuget.org/v3/registration5-gz-semver2/${id}/${version}.json`)))).catalogEntry;
+  if (typeof entry === 'string') entry = JSON.parse(await bounded(await upstreamFetch(env, new URL(entry))));
+  const algorithm = String(entry?.packageHashAlgorithm || '').toLowerCase().replace('-', ''), encoded = entry?.packageHash;
+  if (!['sha256', 'sha512'].includes(algorithm) || typeof encoded !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new HttpError(502, 'NuGet package has no supported digest');
+  const value = Buffer.from(encoded, 'base64').toString('hex');
+  if (value.length !== (algorithm === 'sha512' ? 128 : 64)) throw new HttpError(502, 'Invalid NuGet digest');
+  return extendedFile(request, env, 'nuget', id, filename, new URL(`https://api.nuget.org/v3-flatcontainer/${id}/${version}/${filename}`), { algorithm, value });
 }
