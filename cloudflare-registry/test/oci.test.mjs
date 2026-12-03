@@ -47,10 +47,10 @@ test('digest mismatches are not published and retry can complete', async () => {
 
 test('manifest admission validates dependencies and supports tags and referrers', async () => {
   const missing = digest('missing');
-  const manifest = JSON.stringify({schemaVersion:2,config:{digest:missing},layers:[]});
-  assert.equal((await call('/v2/team/image/manifests/latest','PUT',manifest)).status,404);
-  const doc = JSON.stringify({schemaVersion:2,subject:{digest:digest('subject')},artifactType:'example/test'});
-  const put = await call('/v2/team/image/manifests/latest','PUT',doc,{'content-type':'application/vnd.oci.image.manifest.v1+json'});
+  const manifest = JSON.stringify({schemaVersion:2,config:{digest:missing,size:7,mediaType:'application/octet-stream'},layers:[]});
+  assert.equal((await call('/v2/team/image/manifests/latest','PUT',manifest,{'content-type':'application/vnd.oci.image.manifest.v1+json'})).status,404);
+  const doc = JSON.stringify({schemaVersion:2,manifests:[],subject:{digest:digest('subject')},artifactType:'example/test'});
+  const put = await call('/v2/team/image/manifests/latest','PUT',doc,{'content-type':'application/vnd.oci.image.index.v1+json'});
   assert.equal(put.status,201); assert.equal(put.headers.get('oci-subject'),digest('subject'));
   const get = await call('/v2/team/image/manifests/latest'); assert.equal(await get.text(),doc);
   const refs = await call('/v2/team/image/referrers/'+digest('subject')+'?artifactType=example/test');
@@ -113,4 +113,35 @@ test('sealed restart resumes and serves a 256 MiB verified blob', {timeout: 2400
     assert.equal(size,256*1024*1024); assert.equal(`sha256:${verify.digest('hex')}`,expected);
     assert.equal(upstreamCalls,0);
   } finally { await worker.dispose(); }
+});
+
+
+test('manifest validation checks shape, descriptor kind, and size', async () => {
+  const base = '/v2/validation/image';
+  const empty = await call(base+'/manifests/bad','PUT','{}',{'content-type':'application/vnd.oci.image.manifest.v1+json'});
+  assert.equal(empty.status,400);
+  const content = 'blob'; const sum = digest(content);
+  assert.equal((await call(base+'/blobs/uploads/?digest='+sum,'POST',content)).status,201);
+  const manifest = (size) => JSON.stringify({schemaVersion:2,config:{digest:sum,size,mediaType:'application/octet-stream'},layers:[]});
+  assert.equal((await call(base+'/manifests/badsize','PUT',manifest(999),{'content-type':'application/vnd.oci.image.manifest.v1+json'})).status,404);
+  const valid = await call(base+'/manifests/good','PUT',manifest(content.length),{'content-type':'application/vnd.oci.image.manifest.v1+json'});
+  assert.equal(valid.status,201);
+  const index = JSON.stringify({schemaVersion:2,manifests:[{digest:sum,size:content.length,mediaType:'application/vnd.oci.image.manifest.v1+json'}]});
+  assert.equal((await call(base+'/manifests/index','PUT',index,{'content-type':'application/vnd.oci.image.index.v1+json'})).status,404);
+  const id = valid.headers.get('docker-content-digest');
+  const asBlob = JSON.stringify({schemaVersion:2,config:{digest:id,size:Buffer.byteLength(manifest(content.length)),mediaType:'application/octet-stream'},layers:[]});
+  assert.equal((await call(base+'/manifests/wrongkind','PUT',asBlob,{'content-type':'application/vnd.oci.image.manifest.v1+json'})).status,404);
+});
+
+test('terminal upload chunks are reclaimed', async () => {
+  const start = await call('/v2/cleanup/image/blobs/uploads/','POST');
+  const loc = start.headers.get('location'); const id = loc.split('/').at(-1);
+  assert.equal((await call(loc,'PATCH','payload')).status,202);
+  assert.equal((await call(loc+'?digest='+digest('payload'),'PUT')).status,201);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM oci_chunks WHERE upload_id=?').bind(id).first()).n,0);
+  const cancelled = await call('/v2/cleanup/image/blobs/uploads/','POST');
+  const cancelLoc = cancelled.headers.get('location'); const cancelId = cancelLoc.split('/').at(-1);
+  assert.equal((await call(cancelLoc,'PATCH','partial')).status,202);
+  assert.equal((await call(cancelLoc,'DELETE')).status,204);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM oci_chunks WHERE upload_id=?').bind(cancelId).first()).n,0);
 });

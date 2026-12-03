@@ -80,10 +80,21 @@ function chunkStream(env: RegistryEnv, chunks: Row[]): ReadableStream<Uint8Array
     async cancel() { await reader?.cancel(); },
   });
 }
+// Reclaim only terminal sessions. Keep failed deletions recorded for a later retry.
+async function cleanupChunks(env: RegistryEnv, id: string): Promise<void> {
+  const chunks = await all(env, "SELECT c.* FROM oci_chunks c JOIN oci_uploads u ON u.id=c.upload_id WHERE c.upload_id=? AND u.state IN ('complete','cancelled')", id);
+  for (const chunk of chunks) {
+    try {
+      await env.STAGING.delete(chunk.object_key);
+      await env.DB.prepare("DELETE FROM oci_chunks WHERE upload_id=? AND offset=? AND object_key=? AND EXISTS (SELECT 1 FROM oci_uploads WHERE id=? AND state IN ('complete','cancelled'))").bind(id, chunk.offset, chunk.object_key, id).run();
+    } catch { /* A later receipt retry may reclaim this chunk. */ }
+  }
+}
 async function finish(request: Request, env: RegistryEnv, name: string, row: Row, digest: string): Promise<Response> {
   checkDigest(digest);
   if (row.state === 'complete') {
     if (row.digest !== digest) fail(400, 'DIGEST_INVALID', 'upload completed with a different digest');
+    await cleanupChunks(env, row.id).catch(() => {});
     return response(201, { Location: `/v2/${name}/blobs/${digest}`, 'Docker-Content-Digest': digest });
   }
   if (row.state === 'finalizing' && row.leased_at < Date.now() - 300000) {
@@ -105,6 +116,7 @@ async function finish(request: Request, env: RegistryEnv, name: string, row: Row
     ]);
     if (!changes(result[1])) fail(409, 'BLOB_UPLOAD_INVALID', 'upload finalization lease expired');
     if (!changes(result[0])) await env.ARTIFACTS.delete(key);
+    await cleanupChunks(env, row.id).catch(() => {});
     return response(201, { Location: `/v2/${name}/blobs/${digest}`, 'Docker-Content-Digest': digest });
   } catch (e) {
     await env.ARTIFACTS.delete(key);
@@ -162,6 +174,7 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
       if (method === 'DELETE') {
         const result = await env.DB.prepare("UPDATE oci_uploads SET state='cancelled' WHERE id=? AND repository=? AND state='open'").bind(id, name).run();
         if (!changes(result)) fail(409, 'BLOB_UPLOAD_INVALID', 'upload is being finalized');
+        await cleanupChunks(env, id).catch(() => {});
         return response(204);
       }
     }
@@ -198,13 +211,20 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
           if (!doc || typeof doc !== 'object' || Array.isArray(doc)) fail(400, 'MANIFEST_INVALID', 'manifest must be a JSON object');
           const digest = `sha256:${staged.sha256}`;
           if (ref.includes(':') && ref !== digest) fail(400, 'DIGEST_INVALID', 'manifest does not match digest');
-          const descriptors = [doc.config, ...(Array.isArray(doc.layers) ? doc.layers : []), ...(Array.isArray(doc.manifests) ? doc.manifests : [])].filter(Boolean);
+          const media = (request.headers.get('content-type') || 'application/vnd.oci.image.manifest.v1+json').split(';', 1)[0].trim();
+          const images = ['application/vnd.oci.image.manifest.v1+json', 'application/vnd.docker.distribution.manifest.v2+json'];
+          const indexes = ['application/vnd.oci.image.index.v1+json', 'application/vnd.docker.distribution.manifest.list.v2+json'];
+          const isImage = images.includes(media), isIndex = indexes.includes(media);
+          if ((!isImage && !isIndex) || doc.schemaVersion !== 2 || (doc.mediaType !== undefined && doc.mediaType !== media)) fail(400, 'MANIFEST_INVALID', 'unsupported or invalid manifest media type');
+          if ((isImage && (!doc.config || !Array.isArray(doc.layers))) || (isIndex && !Array.isArray(doc.manifests))) fail(400, 'MANIFEST_INVALID', 'manifest is missing required descriptors');
+          const descriptors = isImage ? [doc.config, ...doc.layers] : doc.manifests;
           for (const descriptor of descriptors) {
-            if (!descriptor || !digestRE.test(descriptor.digest || '')) fail(400, 'MANIFEST_INVALID', 'invalid content descriptor');
-            const known = await first(env, 'SELECT digest FROM oci_blobs WHERE repository=? AND digest=? UNION SELECT digest FROM oci_manifests WHERE repository=? AND digest=?', name, descriptor.digest, name, descriptor.digest);
-            if (!known) fail(404, 'MANIFEST_BLOB_UNKNOWN', 'manifest references content not present in this repository');
+            if (!descriptor || typeof descriptor !== 'object' || !digestRE.test(descriptor.digest || '') || !Number.isSafeInteger(descriptor.size) || descriptor.size < 0 || typeof descriptor.mediaType !== 'string' || !descriptor.mediaType) fail(400, 'MANIFEST_INVALID', 'invalid content descriptor');
+            const known = isImage
+              ? await first(env, 'SELECT size FROM oci_blobs WHERE repository=? AND digest=?', name, descriptor.digest)
+              : await first(env, 'SELECT size,media_type FROM oci_manifests WHERE repository=? AND digest=?', name, descriptor.digest);
+            if (!known || known.size !== descriptor.size || (isIndex && known.media_type !== descriptor.mediaType)) fail(404, 'MANIFEST_BLOB_UNKNOWN', 'manifest references content not present in this repository with the declared size and type');
           }
-          const media = request.headers.get('content-type') || 'application/vnd.oci.image.manifest.v1+json';
           const statements = [env.DB.prepare('INSERT INTO oci_manifests(repository,digest,object_key,size,media_type,subject,artifact_type,annotations) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(repository,digest) DO NOTHING').bind(name,digest,key,staged.size,media,doc.subject?.digest || null,doc.artifactType || null,doc.annotations ? JSON.stringify(doc.annotations) : null)];
           if (!ref.includes(':')) statements.push(env.DB.prepare('INSERT INTO oci_tags(repository,tag,digest) VALUES(?,?,?) ON CONFLICT(repository,tag) DO UPDATE SET digest=excluded.digest').bind(name,ref,digest));
           const results = await env.DB.batch(statements);
