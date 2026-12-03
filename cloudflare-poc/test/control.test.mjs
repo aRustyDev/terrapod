@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect } from "node:http2";
 import { tmpdir } from "node:os";
@@ -14,6 +14,7 @@ import { after, before, test } from "node:test";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { lifecycle } from "./hosted-lifecycle.mjs";
+import { importBundle, SOURCE_COMMIT, decryptEnvelope } from "../recovery/import.mjs";
 
 const run = promisify(execFile);
 const repo = new URL("../", import.meta.url);
@@ -1412,4 +1413,43 @@ test("a real SOPS document is resolved only by its bound active apply lease", {
   const audit = await db.prepare("SELECT * FROM secret_access WHERE run_id = ?").bind(launched.id).first();
   assert.equal(audit.secret_version, version.id);
   assert.equal(JSON.stringify(audit).includes(values.private_value), false);
+});
+
+
+test("cold recovery restores stock OpenTofu read and write locally (#52)", {
+  skip: !process.env.TP_TOFU_BIN, timeout: 120_000,
+}, async () => {
+  const name = "cold-recovery-tofu", workspace = "ws-00000000-0000-4000-8000-000000000052";
+  const version = "sv-00000000-0000-4000-8000-000000000052", lineage = "7a15ea2c-7f0e-4a98-80a7-000000000052";
+  const bytes = Buffer.from(JSON.stringify({ version: 4, terraform_version: "1.9.0", serial: 1, lineage, outputs: {}, resources: [] }));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const directory = join(sandbox, "cold-recovery"); await mkdir(join(directory, "objects"), { recursive: true });
+  await writeFile(join(directory, "objects", sha256), bytes);
+  await writeFile(join(directory, "manifest.json"), JSON.stringify({ schemaVersion: 1, sourceCommit: SOURCE_COMMIT,
+    checkpoint: { sequence: 1, committedAt: 1700000001 }, workspaces: [{ id: workspace, name, currentVersionId: version,
+      lockOwner: null, fence: 0, stateDiverged: false, createdAt: 1700000000,
+      states: [{ id: version, serial: 1, lineage, sha256, createdAt: 1700000000, committedAt: 1700000001, deletedAt: null }], configurations: [] }] }));
+  const broker = await pool.getWorker("broker"), artifacts = await pool.getR2Bucket("ARTIFACTS");
+  // The measured fault is loss of the workspace before restore; the local Worker and gateway are already running.
+  const fault = performance.now();
+  await importBundle({ bundleDir: directory, db, state: storage, artifacts, broker });
+  const token = await workspaceToken(workspace), config = join(directory, "cli.tfrc");
+  await writeFile(config, ['host "terrapod.example" {', '  services = { "tfe.v2" = "' + control + api + '/" }', "}", 'credentials "terrapod.example" { token = "' + token + '" }'].join("\n"));
+  await writeFile(join(directory, "main.tf"), ['terraform {', '  cloud {', '    hostname = "terrapod.example"', '    organization = "default"', '    workspaces { name = "' + name + '" }', '  }', '}'].join("\n"));
+  const opts = { cwd: directory, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" }, timeout: 30_000 };
+  await run(process.env.TP_TOFU_BIN, ["init", "-no-color", "-input=false"], opts);
+  const pulled = JSON.parse((await run(process.env.TP_TOFU_BIN, ["state", "pull"], opts)).stdout);
+  assert.equal(pulled.serial, 1); assert.equal(pulled.lineage, lineage);
+  const firstReadMs = performance.now() - fault;
+  pulled.serial = 2; pulled.outputs = { recovery: { value: "restored-write", type: "string", sensitive: false } };
+  const upload = join(directory, "new.tfstate"); await writeFile(upload, JSON.stringify(pulled));
+  await run(process.env.TP_TOFU_BIN, ["state", "push", upload], opts);
+  const firstWriteMs = performance.now() - fault;
+  const row = await db.prepare("SELECT s.* FROM state_versions s JOIN workspaces w ON w.latest_version=s.id WHERE w.id=?").bind(workspace).first();
+  assert.ok(row.serial > 1); assert.equal(row.lineage, lineage);
+  const transfer = await db.prepare("SELECT wrapped_key FROM transfers WHERE id=?").bind(row.upload_id).first();
+  const key = await (await broker.fetch("https://broker/unwrap", {method:"POST",body:JSON.stringify({context:row.upload_id,wrapped:transfer.wrapped_key})})).json();
+  const object = await storage.get(row.object_key); const restored = JSON.parse(decryptEnvelope(Buffer.from(await object.arrayBuffer()), key.key));
+  assert.equal(restored.outputs.recovery.value, "restored-write");
+  console.log(JSON.stringify({ scenario: "local-miniflare-cold-recovery", faultToFirstReadMs: Math.round(firstReadMs), faultToFirstWriteMs: Math.round(firstWriteMs), excludes: "worker and gateway startup" }));
 });
