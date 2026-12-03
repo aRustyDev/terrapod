@@ -1,10 +1,15 @@
 import { HttpError, objectRoute, sealed, type RegistryEnv } from "./core";
 import { moduleRoutes } from "./modules";
+import { ociRoutes } from "./oci";
 
 export default {
   async fetch(request, env) {
     try {
       const pathname = new URL(request.url).pathname;
+      if (pathname.startsWith("/v2/")) {
+        const oci = await ociRoutes(request, env);
+        if (oci) return oci;
+      }
       if (pathname === "/healthz" && request.method === "GET") {
         await env.DB.prepare("SELECT version FROM registry_schema").first();
         return Response.json({ ready: true, sealed: sealed(env) });
