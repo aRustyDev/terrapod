@@ -22,7 +22,8 @@ test("private grants and multipart artifact integrity", async t => {
   const invalid = await upload("0".repeat(64));
   assert.equal(invalid.status, 400, await invalid.text());
   assert.equal((await artifacts.list()).objects.length, 0);
-  assert.equal((await upload(digest, {})).status, 401);
+  const unauthorized = await mf.dispatchFetch("https://test/test/upload", { method: "PUT", body: "denied" });
+  assert.equal(unauthorized.status, 401);
   const response = await upload(digest);
   assert.equal(response.status, 200, await response.clone().text());
   const grant = await response.json();
