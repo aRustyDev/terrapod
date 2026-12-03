@@ -218,7 +218,7 @@ export async function tfeRunRoutes(request: Request, env: ControlEnv, path: stri
     return runEvents(env, run);
   }
   if (parts.length === 1 && parts[0] === "runs" && request.method === "POST") {
-    const clone = new Request(request.url, { method: "POST", headers: request.headers, body: request.clone().body });
+    const clone = request.clone();
     const data = record((await body(clone)).data);
     const relationships = record(data.relationships);
     const workspace = record(record(relationships.workspace).data);
