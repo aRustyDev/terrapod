@@ -1,0 +1,32 @@
+name: Cloudflare upstream UI
+
+on:
+  pull_request:
+    paths: ['cloudflare-poc/ui/**', '.github/workflows/cloudflare-ui.yml']
+  push:
+    paths: ['cloudflare-poc/ui/**', '.github/workflows/cloudflare-ui.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - name: Prepare pinned upstream source
+        run: ./cloudflare-poc/ui/prepare.sh
+      - name: Test routing and forwarding
+        run: node --test cloudflare-poc/ui/routes.test.mjs
+      - name: Check compatibility and build for workerd
+        working-directory: cloudflare-poc/ui/build/web
+        env:
+          TP_FIXTURE_PREFIX: terrapod-ui-00000000
+        run: |
+          npx vinext check
+          npx vite build --mode fixture
