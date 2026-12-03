@@ -14,6 +14,10 @@ test("only an explicitly named fixture is deployable, with one public Worker", (
     assert.equal(worker.domains, undefined);
     assert.equal(worker.workersDev, config === control);
   }
+  process.env.TP_FIXTURE_CLIENT_COMPAT = "true";
+  assert.ok(control({ mode: "fixture" }).worker.env.FIXTURE_TERRAPOD_VERSION);
+  delete process.env.TP_FIXTURE_CLIENT_COMPAT;
+  assert.equal(control({ mode: "fixture" }).worker.env.FIXTURE_TERRAPOD_VERSION, undefined);
   process.env.TP_FIXTURE_PREFIX = "terrapod-poc";
   assert.throws(() => control({ mode: "fixture" }));
 });

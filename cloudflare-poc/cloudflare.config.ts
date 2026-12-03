@@ -32,6 +32,7 @@ export default defineConfig(({ mode }) => {
       VCS_FIXTURE_KEY: bindings.secret(),
       FIXTURE_HTTP_TRANSFERS: bindings.text("true"),
       LOCAL_STAGING: bindings.text("true"),
+      ...(process.env.TP_FIXTURE_CLIENT_COMPAT === "true" ? { FIXTURE_TERRAPOD_VERSION: bindings.text("2.0.0-beta.7") } : {}),
       STATE_EVENTS: bindings.durableObject({ worker: control, exportName: "StateEvents" }),
       WORKSPACE_LISTS: bindings.durableObject({ worker: control, exportName: "WorkspaceLists" }),
       OUTBOX: bindings.queue<StateEvent>({ name: outbox }),
