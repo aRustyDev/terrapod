@@ -3,7 +3,7 @@ import type { StateEvent } from "./src/control";
 import { fixtureStack } from "./deploy/fixture-config.ts";
 
 export default defineConfig(({ mode }) => {
-  const { prefix, origin } = fixtureStack(mode);
+  const { prefix, origin, publicOrigin, browser } = fixtureStack(mode);
   const control = prefix + "-control";
   const outbox = prefix + "-state-outbox";
   return { worker: {
@@ -28,8 +28,13 @@ export default defineConfig(({ mode }) => {
       SECRET_DOCS: bindings.r2({ name: prefix + "-secrets" }),
       BROKER: bindings.worker({ worker: prefix + "-key-broker" }),
       COMPUTE: bindings.worker({ worker: prefix + "-compute" }),
-      VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
-      VCS_FIXTURE_KEY: bindings.secret(),
+      ...(browser ? {
+        UI_BROWSER_ENABLED: bindings.text("true"),
+        AUTH_PROVIDERS: bindings.secret(),
+      } : {
+        VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
+        VCS_FIXTURE_KEY: bindings.secret(),
+      }),
       FIXTURE_HTTP_TRANSFERS: bindings.text("true"),
       LOCAL_STAGING: bindings.text("true"),
       STATE_EVENTS: bindings.durableObject({ worker: control, exportName: "StateEvents" }),
@@ -39,7 +44,7 @@ export default defineConfig(({ mode }) => {
       TRANSFER_TOKEN: bindings.secret(),
       RUNNER_TOKEN: bindings.secret(),
       GRANT_SIGNING_KEY: bindings.secret(),
-      PUBLIC_URL: bindings.text(origin),
+      PUBLIC_URL: bindings.text(publicOrigin),
       TRANSFER_URL: bindings.text(origin),
       CONFIG_TRANSFER_URL: bindings.text(origin),
       UPSTREAM_RUNNER_ENABLED: bindings.text("true"),
