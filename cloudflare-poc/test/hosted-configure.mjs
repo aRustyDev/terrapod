@@ -77,7 +77,7 @@ async function main() {
     await wait(run.id,'succeeded');
     async function privateRun() { const w=await workspace(); const v=await store(w,'configure','configure-credentials',payload(values)); return data(`/api/v1/workspaces/${w.id}/configure-runs`,201,{method:'POST',body:{...input,'secret-version':v.id,execution:'private'}}); }
     async function claim(id) {
-      const deadline=Date.now()+90000; while(Date.now()<deadline) { const r=await request('/internal/configure/claim',{method:'POST',token:listener,body:{id}}); if(r.status===200) return r.json(); assert.equal(r.status,204); await delay(1000); } throw Error('Private claim timed out');
+      const deadline=Date.now()+90000; while(Date.now()<deadline) { const r=await request('/internal/configure/claim',{method:'POST',token:listener,headers:{'x-terrapod-run':id}}); if(r.status===200) return r.json(); assert.equal(r.status,204); await delay(1000); } throw Error('Private claim timed out');
     }
     async function fenced(id, token) { for(const route of ['config','secrets','liveness']) { const r=await request(`/internal/configure/runs/${id}/${route}`,{token}); assert.ok([401,403].includes(r.status),`${route} accepted inactive lease`); await r.body?.cancel(); } const r=await request(`/internal/configure/runs/${id}/complete`,{method:'POST',token,body:{status:'succeeded'}}); assert.ok([401,403].includes(r.status),'Inactive lease completed'); await r.body?.cancel(); }
     const canceled=await privateRun(), canceledLease=await claim(canceled.id); await expect(`/api/v1/configure-runs/${canceled.id}/actions/cancel`,200,{method:'POST'}); await fenced(canceled.id,canceledLease.token);

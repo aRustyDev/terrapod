@@ -12,8 +12,8 @@ function controlUrl(value, allowLoopback) {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && allowLoopback === '1' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) throw Error('Invalid control URL');
   return url.origin;
 }
-async function request(base, path, token, options = {}) {
-  return fetch(base + path, { ...options, redirect: 'error', signal: AbortSignal.timeout(timeout), headers: { authorization: `Bearer ${token}`, ...options.headers } });
+async function request(base, path, token, { deadline = timeout, ...options } = {}) {
+  return fetch(base + path, { ...options, redirect: 'error', signal: AbortSignal.timeout(deadline), headers: { authorization: `Bearer ${token}`, ...options.headers } });
 }
 function requireStatus(response, status) { if (response.status !== status) throw Error('Control request failed'); }
 async function file(dir, name, contents) {
@@ -100,7 +100,7 @@ async function main() {
   let status = 'failed';
   try {
     const config = await request(base, `${prefix}/config`, token); requireStatus(config, 200);
-    const secrets = await request(base, `${prefix}/secrets`, token);
+    const secrets = await request(base, `${prefix}/secrets`, token, { deadline: 15000 });
     requireStatus(secrets, 200);
     if (secrets.headers.get('x-terrapod-secret-delivery') !== 'configure-credentials' || !/\bno-store\b/i.test(secrets.headers.get('cache-control') || '')) throw Error('Invalid secret delivery');
     const credentials = await secrets.json();
