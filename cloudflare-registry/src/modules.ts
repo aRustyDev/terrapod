@@ -81,8 +81,11 @@ async function validateModuleArchive(env: RegistryEnv, key: string): Promise<voi
     const value = parseInt(text, 8);
     return Number.isSafeInteger(value) ? value : fail();
   };
-  const safePath = (path: string) => {
-    if (!path || path.startsWith('/') || path.includes('\\') || /^[A-Za-z]:/.test(path) || path.split('/').some(p => p === '..' || p === '.')) fail();
+  const safePath = (path: string, directory = false) => {
+    if (!path || path.startsWith('/') || path.includes('\\') || /^[A-Za-z]:/.test(path)) fail();
+    while (path.startsWith('./')) path = path.slice(2);
+    if (path === '.' && directory) return;
+    if (/^[A-Za-z]:/.test(path) || (!path && !directory) || path.split('/').some(p => p === '..' || p === '.')) fail();
   };
   const parsePax = (bytes: number[]) => {
     const data = new Uint8Array(bytes); let offset = 0;
@@ -124,7 +127,7 @@ async function validateModuleArchive(env: RegistryEnv, key: string): Promise<voi
     } else {
       if (kind !== 0 && kind !== 48 && kind !== 53) fail();
       if (kind === 53 && size !== 0) fail();
-      safePath(pendingPath ?? path); pendingPath = null; pendingPax = false;
+      safePath(pendingPath ?? path, kind === 53); pendingPath = null; pendingPax = false;
     }
     remaining = size;
   };
@@ -243,7 +246,7 @@ export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<
     if (await env.DB.prepare('SELECT id FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first()) throw new HttpError(409, 'Version already exists');
     const id = `modup-${crypto.randomUUID()}`, created = new Date().toISOString(), expires = Math.floor(Date.now() / 1000) + 3600;
     const signature = receiptSignature(env, id, expires);
-    const result = await env.DB.prepare('INSERT OR IGNORE INTO registry_module_uploads (id, module_id, version, expires, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, m.id, version, expires, created).run();
+    const result = await env.DB.prepare('INSERT INTO registry_module_uploads (id, module_id, version, expires, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(module_id, version) DO UPDATE SET id = excluded.id, expires = excluded.expires, created_at = excluded.created_at WHERE registry_module_uploads.expires <= ? AND NOT EXISTS (SELECT 1 FROM registry_module_versions WHERE module_id = excluded.module_id AND version = excluded.version)').bind(id, m.id, version, expires, created, Math.floor(Date.now() / 1000)).run();
     if (!result.meta.changes) throw new HttpError(409, 'Version already exists');
     const url = new URL(`/module-uploads/${id}`, request.url);
     url.searchParams.set('expires', String(expires)); url.searchParams.set('signature', signature);

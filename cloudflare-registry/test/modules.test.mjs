@@ -35,7 +35,7 @@ function setup() {
     const req = new Request(`https://registry.example${path}`, { method, headers: { authorization: auth }, ...(body === undefined ? {} : { body }) });
     try { return await moduleRoutes(req, env); } catch (e) { return new Response(e.message, { status: e.status || 500 }); }
   };
-  return { call, objects, failures };
+  return { call, objects, failures, db };
 }
 function archive(name, content = 'x', type = '0') {
   const data = Buffer.from(content), header = Buffer.alloc(512);
@@ -140,4 +140,30 @@ test('staged version uses signed receipt and finalizes only valid archive', asyn
   assert.equal((await call(receipt, 'PUT', archive('main.tf'))).status, 200);
   assert.equal((await call(receipt, 'PUT', archive('main.tf'))).status, 409);
   assert.equal((await call('/api/v2/registry/modules/default/vpc/aws/1.0.0/download')).status, 204);
+});
+
+
+test('accepts leading dot paths from tar -C source .', async () => {
+  const { call } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', archive('./main.tf'))).status, 200);
+  assert.equal((await call(`${base}/versions/1.0.1/upload`, 'PUT', archive('./', '', '5'))).status, 200);
+  assert.equal((await call(`${base}/versions/1.0.2/upload`, 'PUT', archive('./../bad'))).status, 400);
+  assert.equal((await call(`${base}/versions/1.0.2/upload`, 'PUT', archive('./C:/bad'))).status, 400);
+});
+
+test('expired unpublished reservations can be replaced', async () => {
+  const { call, db } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  const body = JSON.stringify({ data: { attributes: { version: '1.0.0' } } });
+  const first = await (await call(`${base}/versions`, 'POST', body)).json();
+  db.prepare('UPDATE registry_module_uploads SET expires = 1').run();
+  const next = await call(`${base}/versions`, 'POST', body);
+  assert.equal(next.status, 201);
+  const receipt = new URL((await next.json()).data.links.upload);
+  const old = new URL(first.data.links.upload);
+  assert.equal((await call(old.pathname + old.search, 'PUT', archive('main.tf'))).status, 404);
+  assert.equal((await call(receipt.pathname + receipt.search, 'PUT', archive('main.tf'))).status, 200);
+  db.prepare('UPDATE registry_module_uploads SET expires = 1').run();
+  assert.equal((await call(`${base}/versions`, 'POST', body)).status, 409);
 });
