@@ -1,0 +1,11 @@
+# Outbound Ansible runner candidate
+
+This candidate speaks the configure-runner v1 endpoints. Build with `docker build -t terrapod-ansible-runner .` and start with `TERRAPOD_URL`, `TERRAPOD_POOL_TOKEN`, and `TERRAPOD_IMAGE_DIGEST`. `--once` makes a single claim. The image digest setting must be supplied by trusted deployment infrastructure; the process cannot independently attest its own OCI image. The pool and lease tokens remain in the root supervisor, and Ansible is launched as the separate `ansible` UID with a minimal environment.
+
+Fixture-only SSH credentials may be mounted read-only and named with both `TERRAPOD_FIXTURE_SSH_KEY` and `TERRAPOD_FIXTURE_KNOWN_HOSTS`. They are copied to the child only after inventory selection and target registration. Versioned production credentials are not implemented: a nonempty `credentialVersions` fails closed.
+
+The runner uses ordered inventory sources (explicit, ansible.cfg, or configuration root) and appends declared inventory. It resolves the scope once and passes an immutable snapshot and an exact selected host file to Ansible. Retry identity hashes the host name and resolved SSH host, port, user, and transport; it excludes secrets. Unsupported host names and multiple bare terms in hard limits fail closed. Scripts and dynamic inventory plugins are controlled separately by the spec flags.
+
+The supervisor terminates the child process group on lease loss, and only then sends the stopped acknowledgement. A deliberately detached descendant can escape a process group: production isolation needs per-attempt cgroup or container teardown before acknowledging stop. This candidate must not be treated as a hardened multi-tenant executor until that and production credential delivery are implemented. Image provenance, network policy, external stdout secrets, and arbitrary inventory/plugin behavior need deployment-level review.
+
+The extractor is copied from `cloudflare-poc/runner/extract.py`; the callback files and SSH target image derive from TerraPod beta.7 pinned revision `9f90`. `tests/ssh_smoke.sh` generates disposable SSH keys, creates a private Docker network, runs a mock controller and real Linux target, then cleans up. `tests/hosted_ssh_smoke.sh` is only for an explicitly authorized staging fixture and consumes separate staging secrets.
