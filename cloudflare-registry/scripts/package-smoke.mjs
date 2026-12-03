@@ -21,7 +21,7 @@ pipIndex.username = "fixture";
 pipIndex.password = tokens.reader;
 const run = promisify(execFile);
 const env = { ...process.env, npm_config_userconfig: rc, npm_config_cache: join(work, "npm-cache"),
-  PIP_INDEX_URL: pipIndex.href, PIP_CONFIG_FILE: "/dev/null", PIP_DISABLE_PIP_VERSION_CHECK: "1", PIP_NO_CACHE_DIR: "1" };
+  PIP_INDEX_URL: pipIndex.href, PIP_EXTRA_INDEX_URL: "", PIP_CONFIG_FILE: "/dev/null", PIP_DISABLE_PIP_VERSION_CHECK: "1", PIP_NO_CACHE_DIR: "1" };
 await run("npm", ["pack", "is-number@7.0.0", "--registry", npmRegistry.href, "--ignore-scripts", "--prefer-online"], { cwd: work, env });
 await run("pip3", ["download", "--no-deps", "--only-binary=:all:", "six==1.17.0"], { cwd: work, env });
 const filenames = ["is-number-7.0.0.tgz", "six-1.17.0-py2.py3-none-any.whl"];

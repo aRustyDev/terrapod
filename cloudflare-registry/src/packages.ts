@@ -10,7 +10,7 @@ const validPart = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,213}$/;
 const npmName = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 const esc = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const normalise = (name: string) => name.toLowerCase().replace(/[-_.]+/g, '-');
-async function getFiles(env: RegistryEnv, ecosystem: Ecosystem, name: string): Promise<FileRow[]> {
+async function getFiles(env: RegistryEnv, ecosystem: Ecosystem | 'go' | 'nuget', name: string): Promise<FileRow[]> {
   return (await env.DB.prepare('SELECT filename, object_key, digest FROM package_files WHERE ecosystem = ? AND name = ?').bind(ecosystem, name).all<FileRow>()).results;
 }
 async function document(env: RegistryEnv, ecosystem: Ecosystem, name: string): Promise<Document> {
@@ -189,7 +189,23 @@ async function extendedRoutes(request: Request, env: RegistryEnv, eco: 'go' | 'n
     const m = /^(.+)\/(@latest|@v\/list|@v\/(v[A-Za-z0-9._+-]+)\.(info|mod|zip))$/.exec(decoded);
     if (!m || !/^[A-Za-z0-9!._~/-]+$/.test(m[1]) || m[1].split('/').some(p => !p || p === '.' || p === '..')) throw new HttpError(404, 'Go module not found');
     const [, name, target] = m, upstream = new URL(`https://proxy.golang.org/${name}/${target}`);
-    if (target === '@latest' || target === '@v/list') return new Response(await cachedDocument(env, 'go', `${name}/${target}`, upstream), { headers: { 'Content-Type': target === '@latest' ? 'application/json' : 'text/plain; charset=utf-8' } });
+    if (target === '@latest' || target === '@v/list') {
+      let body = await cachedDocument(env, 'go', `${name}/${target}`, upstream);
+      if (sealed(env)) {
+        const files = await getFiles(env, 'go', name);
+        const available = new Set((await Promise.all(files.map(async file =>
+          await env.ARTIFACTS.head(file.object_key) ? file.filename : null))).filter(Boolean));
+        const complete = (version: string) => ['info', 'mod', 'zip'].every(extension => available.has(`${version}.${extension}`));
+        if (target === '@latest') {
+          const latest = JSON.parse(body).Version;
+          if (typeof latest !== 'string' || !complete(latest)) throw new HttpError(404, 'Latest Go module is not cached and registry is sealed');
+        } else {
+          const versions = body.split(/\r?\n/).filter(version => version && complete(version));
+          body = versions.length ? `${versions.join('\n')}\n` : '';
+        }
+      }
+      return new Response(body, { headers: { 'Content-Type': target === '@latest' ? 'application/json' : 'text/plain; charset=utf-8' } });
+    }
     return extendedFile(request, env, 'go', name, target.slice(3), upstream);
   }
   const requestURL = new URL(request.url);
@@ -202,7 +218,7 @@ async function extendedRoutes(request: Request, env: RegistryEnv, eco: 'go' | 'n
     if (!sealed(env)) return new Response(text, { headers: { 'Content-Type': 'application/json' } });
     let versions: string[];
     try { versions = JSON.parse(text).versions; if (!Array.isArray(versions)) throw new Error(); } catch { throw new HttpError(502, 'Invalid NuGet versions'); }
-    const files = await getFiles(env, 'nuget' as Ecosystem, id);
+    const files = await getFiles(env, 'nuget', id);
     const available = new Set((await Promise.all(files.map(async f => await env.ARTIFACTS.head(f.object_key) ? f.filename : null))).filter(Boolean));
     return Response.json({ versions: versions.filter(v => typeof v === 'string' && available.has(`${id}.${v.toLowerCase()}.nupkg`)) });
   }

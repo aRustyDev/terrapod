@@ -25,7 +25,18 @@ export async function galaxyRoutes(request:Request,env:RegistryEnv):Promise<Resp
  const base=`${url.origin}${prefix}`, root=((env as RegistryEnv & {GALAXY_UPSTREAM?:string}).GALAXY_UPSTREAM || 'https://galaxy.ansible.com').replace(/\/$/,'');
  let upstream:URL; try { upstream=new URL(`${root}/api/v3/collections/${ns}/${name}/`); } catch { throw new HttpError(503,'Invalid Galaxy upstream'); }
  const local=`${base}/v3/collections/${ns}/${name}/`, upstreamVersion=(v:string)=>new URL(`versions/${v}/`,upstream);
- if(!version && !path.endsWith('/versions/')) { const doc=await document(env,ns,name,'collection',upstream); if(sealed(env) && !(await one(env,'SELECT 1 FROM galaxy_archives WHERE namespace=? AND name=?',ns,name))) throw new HttpError(404,'Collection not cached'); const highest=doc.highest_version; return Response.json({...doc,href:local,versions_url:local+'versions/',...(highest && typeof highest.version==='string'?{highest_version:{...highest,href:local+'versions/'+highest.version+'/'}}:{})}); }
+ if(!version && !path.endsWith('/versions/')) {
+  const doc=await document(env,ns,name,'collection',upstream);
+  let highest=doc.highest_version;
+  if(sealed(env)) {
+   const held=await all(env,'SELECT version,object_key FROM galaxy_archives WHERE namespace=? AND name=?',ns,name);
+   const present=(await Promise.all(held.map(async x=>await env.ARTIFACTS.head(x.object_key) ? x.version as string : null))).filter(x=>x!==null);
+   if(!present.length) throw new HttpError(404,'Collection not cached');
+   if(!present.includes(highest?.version)) highest=null;
+  }
+  return Response.json({...doc,href:local,versions_url:local+'versions/',
+   highest_version:typeof highest?.version==='string'?{...highest,href:local+'versions/'+highest.version+'/'}:null});
+ }
  if(!version) {
   let doc=await one(env,'SELECT body FROM galaxy_documents WHERE namespace=? AND name=? AND document=?',ns,name,'versions');
   if(!doc && !sealed(env)) { let next:URL|null=new URL('versions/?limit=100',upstream); const seen=new Set<string>(), data:any[]=[]; while(next && seen.size<50) { if(seen.has(next.href) || next.origin!==upstream.origin) throw new HttpError(502,'Invalid Galaxy pagination'); seen.add(next.href); const page=await fetchDocument(env,next); if(!Array.isArray(page.data)) throw new HttpError(502,'Invalid Galaxy versions'); data.push(...page.data); if(data.length>10000) throw new HttpError(502,'Galaxy versions limit exceeded'); const n=page.links?.next; next=typeof n==='string' && n ? new URL(n,next):null; } if(next) throw new HttpError(502,'Galaxy pagination limit exceeded'); const body=JSON.stringify({data}); await run(env,'INSERT OR IGNORE INTO galaxy_documents VALUES (?,?,?,?)',ns,name,'versions',body); doc={body}; }

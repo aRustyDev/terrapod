@@ -79,6 +79,7 @@ test('Go proxy mirrors checksum bytes and serves cached modules when sealed', as
   assert.deepEqual([...new Uint8Array(await (await call('go/sumdb/sum.golang.org/tile/8/0/x001')).arrayBuffer())], [0, 255, 128, 13]);
   env.CACHE_ONLY = 'true'; const before = calls.length;
   assert.equal((await call('go/example.org/lib/@v/v1.2.3.zip')).status, 302);
+  assert.equal(await (await call('go/example.org/lib/@v/list')).text(), '');
   assert.deepEqual([...new Uint8Array(await (await call('go/sumdb/sum.golang.org/tile/8/0/x001')).arrayBuffer())], [0, 255, 128, 13]);
   assert.equal((await call('go/sumdb/sum.golang.org/tile/8/0/missing')).status, 404);
   assert.equal(calls.length, before);
