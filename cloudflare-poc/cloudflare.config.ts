@@ -5,6 +5,7 @@ import { primaryDatabase, qualification } from "./deploy/qualification-config.ts
 
 export default defineConfig(({ mode }) => {
   const fixture = sopsFixture(mode);
+  const ansibleFixture = mode === "poc-ansible-fixture";
   const isolated = qualification(mode);
   const primaryPrivateRunner = mode === "poc-spectrum" && process.env.TP_PRIMARY_PRIVATE_RUNNER === "true";
   const qualifyPrimaryOptIn = Boolean(isolated) && process.env.TP_QUAL_PRIMARY_RUNNER === "true";
@@ -44,6 +45,7 @@ export default defineConfig(({ mode }) => {
       STATE_EVENTS: bindings.durableObject({ worker: control, exportName: "StateEvents" }),
       WORKSPACE_LISTS: bindings.durableObject({ worker: control, exportName: "WorkspaceLists" }),
       OUTBOX: bindings.queue<StateEvent>({ name: outbox }),
+      ...(ansibleFixture ? { ANSIBLE_CONFIGURE_ENABLED: bindings.text("true"), CONFIGURE_PRIVATE_LEASE_SECONDS: bindings.text("20"), CONFIGURE_RUNNER_TOKEN: bindings.secret(), CONFIGURE_LISTENER_TOKEN: bindings.secret() } : {}),
       ADMIN_TOKEN: bindings.secret(),
       TRANSFER_TOKEN: bindings.secret(),
       RUNNER_TOKEN: bindings.secret(),

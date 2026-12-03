@@ -4,6 +4,7 @@ import { qualification, qualificationControlProxy } from "../deploy/qualificatio
 
 export default defineConfig(({ mode }) => {
 const fixture = sopsFixture(mode);
+const ansibleFixture = mode === "poc-ansible-fixture";
 const isolated = qualification(mode);
 const primaryPrivateRunner = mode === "poc-spectrum" && process.env.TP_PRIMARY_PRIVATE_RUNNER === "true";
 const qualify = mode === "poc-scale-qual" || mode === "poc-scale-qual-sso" || Boolean(isolated);
@@ -23,8 +24,10 @@ const runner = defineContainer({
   maxInstances: 4,
 });
 
+const configure = defineContainer({ name: prefix + "-configure", image: { dockerfile: "../ansible-runner/Dockerfile" }, instanceType: "standard-1", maxInstances: 4 });
+
 return {
-  containers: [gateway, runner],
+  containers: ansibleFixture ? [configure] : [gateway, runner],
   worker: {
     name,
     entrypoint: "../src/compute.ts",
@@ -34,15 +37,17 @@ return {
     previewUrls: false,
     observability: { enabled: true, redactQueryString: true, traces: { enabled: true } },
     exports: {
-      ...(fixture ? { FixtureGateway: exports.durableObject({ storage: "sqlite", container: gateway }) } :
-        { GatewayContainer: exports.durableObject({ storage: "sqlite", container: gateway }) }),
-      RunnerContainer: exports.durableObject({ storage: "sqlite", container: runner }),
+      ...(!ansibleFixture ? (fixture ? { FixtureGateway: exports.durableObject({ storage: "sqlite", container: gateway }) } :
+        { GatewayContainer: exports.durableObject({ storage: "sqlite", container: gateway }) }) : {}),
+      ...(ansibleFixture ? { ConfigureContainer: exports.durableObject({ storage: "sqlite", container: configure }) } :
+        { RunnerContainer: exports.durableObject({ storage: "sqlite", container: runner }) }),
     },
     env: {
       MAINTENANCE_MODE: bindings.text(mode === "poc-spectrum" && process.env.TP_PRIMARY_MAINTENANCE === "true" ? "true" : "false"),
-      ...(fixture ? { FIXTURE_GATEWAY: bindings.durableObject({ worker: name, exportName: "FixtureGateway" }) } :
-        { GATEWAY: bindings.durableObject({ worker: name, exportName: "GatewayContainer" }) }),
-      RUNNER: bindings.durableObject({ worker: name, exportName: "RunnerContainer" }),
+      ...(!ansibleFixture ? (fixture ? { FIXTURE_GATEWAY: bindings.durableObject({ worker: name, exportName: "FixtureGateway" }) } :
+        { GATEWAY: bindings.durableObject({ worker: name, exportName: "GatewayContainer" }) }) : {}),
+      ...(ansibleFixture ? { CONFIGURE: bindings.durableObject({ worker: name, exportName: "ConfigureContainer" }), CONFIGURE_RUNNER_TOKEN: bindings.secret() } :
+        { RUNNER: bindings.durableObject({ worker: name, exportName: "RunnerContainer" }) }),
       CONTROL_URL: bindings.text(fixture?.origin ?? ("https://" + (isolated?.hostname ?? (scale ? "terrapod-scale.example.test" : "terrapod-poc.example.test")))),
       OPERATOR_STATE_ENABLED: bindings.text(qualify || primaryPrivateRunner ? "true" : "false"),
       UPSTREAM_ARTIFACTS_ENABLED: bindings.text(qualify || primaryPrivateRunner ? "true" : "false"),

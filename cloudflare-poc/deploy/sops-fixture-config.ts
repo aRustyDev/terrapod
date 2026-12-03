@@ -1,5 +1,5 @@
 export function sopsFixture(mode: string | undefined): { prefix: string; origin: string } | undefined {
-  if (mode !== "poc-sops-fixture") return undefined;
+  if (mode !== "poc-sops-fixture" && mode !== "poc-ansible-fixture") return undefined;
   const prefix = process.env.TP_SOPS_FIXTURE_PREFIX ?? "";
   if (!/^terrapod-sops-[a-f0-9]{8,20}$/.test(prefix)) {
     throw new Error("TP_SOPS_FIXTURE_PREFIX must be terrapod-sops- followed by 8–20 lowercase hexadecimal characters");

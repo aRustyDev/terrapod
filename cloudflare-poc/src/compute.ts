@@ -6,6 +6,8 @@ interface ComputeEnv {
   GATEWAY: DurableObjectNamespace<GatewayContainer>;
   RUNNER: DurableObjectNamespace<RunnerContainer>;
   FIXTURE_GATEWAY?: DurableObjectNamespace<FixtureGateway>;
+  CONFIGURE?: DurableObjectNamespace<ConfigureContainer>;
+  CONFIGURE_RUNNER_TOKEN?: string;
   CONTROL_URL: string;
   TRANSFER_TOKEN: string;
   RUNNER_TOKEN: string;
@@ -239,6 +241,48 @@ export class RunnerContainer extends DurableObject<ComputeEnv> {
   }
 }
 
+// One durable assignment per configure run. The control-plane claim is the
+// authority; redispatch may restart a container that exited before claiming.
+export class ConfigureContainer extends DurableObject<ComputeEnv> {
+  async schedule(run: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (this.ctx.container?.running) return;
+      await this.ctx.storage.put("run", run);
+      if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now());
+    });
+  }
+
+  async alarm(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const run = await this.ctx.storage.get<string>("run");
+      const container = this.ctx.container;
+      if (!run || !container || !this.env.CONFIGURE_RUNNER_TOKEN) throw new Error("Configure assignment unavailable");
+      if (this.env.MAINTENANCE_MODE === "true") {
+        await this.ctx.storage.setAlarm(Date.now() + 60_000);
+        return;
+      }
+      if (container.running) return;
+      try {
+        container.start({ enableInternet: true, env: {
+          TP_CONTROL_URL: this.env.CONTROL_URL,
+          TP_CONFIGURE_RUNNER_TOKEN: this.env.CONFIGURE_RUNNER_TOKEN,
+          TP_CONFIGURE_RUN_ID: run,
+        } });
+        await this.ctx.storage.delete("attempts");
+        await container.setInactivityTimeout(25 * 60_000);
+        this.ctx.waitUntil(container.monitor().catch(() => {
+          console.error(JSON.stringify({ event: "terrapod.configure.exit_failed", run }));
+        }));
+      } catch (error) {
+        const attempts = (await this.ctx.storage.get<number>("attempts") ?? 0) + 1;
+        await this.ctx.storage.put("attempts", attempts);
+        if (attempts < 4) await this.ctx.storage.setAlarm(Date.now() + attempts * 5000);
+        else throw error;
+      }
+    });
+  }
+}
+
 export default {
   async connect(socket: Socket, env: ComputeEnv): Promise<void> {
     if (env.MAINTENANCE_MODE === "true") {
@@ -254,6 +298,13 @@ export default {
     if (env.MAINTENANCE_MODE === "true" && pathname !== "/gateway/status" &&
         !/^\/run\/run-[a-f0-9-]{36}\/(?:plan|apply)\/stop$/.test(pathname)) {
       return new Response(null, { status: 503, headers: { "retry-after": "60" } });
+    }
+    const configure = /^\/configure\/(cfg-[a-f0-9-]{36})$/.exec(pathname);
+    if (configure && request.method === "POST") {
+      if (!env.CONFIGURE || !env.CONFIGURE_RUNNER_TOKEN ||
+          !equalSecret(request.headers.get("authorization") ?? "", "Bearer " + env.CONFIGURE_RUNNER_TOKEN)) return new Response(null, { status: 403 });
+      await env.CONFIGURE.getByName(configure[1]).schedule(configure[1]);
+      return new Response(null, { status: 202 });
     }
     if (env.FIXTURE_GATEWAY && request.method === "PUT" &&
         (fixtureStateUpload.test(pathname) || fixtureConfigurationUpload.test(pathname))) {
