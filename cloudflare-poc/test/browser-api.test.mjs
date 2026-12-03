@@ -49,7 +49,11 @@ test('browser runs select an uploaded workspace configuration and approve its re
   sql.prepare("UPDATE workspaces SET state_diverged=1 WHERE id=?").run(ws);
   await assert.rejects(call('/api/v1/runs/'+run.id+'/actions/apply','POST'),{status:409});
   sql.prepare("UPDATE workspaces SET state_diverged=0 WHERE id=?").run(ws);
-  assert.equal((await call('/api/v1/runs/'+run.id+'/actions/apply','POST')).status,200);
+  const hostedBodylessPost = new Request('https://fixture/api/v1/runs/' + run.id + '/actions/apply', {
+    method: 'POST', headers: { authorization: 'Bearer admin', 'content-length': '0' }, body: '',
+  });
+  assert.ok(hostedBodylessPost.body);
+  assert.equal((await handle(hostedBodylessPost, env)).status, 200);
   assert.equal(sql.prepare('SELECT status FROM managed_runs WHERE id=?').get(run.id).status,'apply_queued');
   await assert.rejects(call('/api/v1/runs/'+run.id+'/actions/apply','POST'),{status:409});
   sql.close();

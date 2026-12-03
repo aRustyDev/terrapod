@@ -141,6 +141,11 @@ export default {
         ctx.waitUntil(autoConfirmRuns(env).then(() => env.COMPUTE ? dispatchRuns(env) : undefined)
           .catch(() => console.error(JSON.stringify({ event: "runner.auto_confirm_failed" }))));
       }
+      if (env.COMPUTE && env.UI_BROWSER_ENABLED === "true" && result.ok &&
+          request.method === "POST" && pathname === "/api/v1/runs") {
+        ctx.waitUntil(dispatchRuns(env)
+          .catch(() => console.error(JSON.stringify({ event: "runner.dispatch_failed" }))));
+      }
       if (env.COMPUTE && result.ok && request.method === "POST" &&
           (pathname.endsWith("/managed-runs") || pathname.endsWith("/actions/apply"))) {
         const compute = env.COMPUTE;

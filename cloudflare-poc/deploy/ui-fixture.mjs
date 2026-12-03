@@ -75,9 +75,8 @@ if (action === "prepare") {
   }
   if (action === "seed") {
     const name = "ui-" + randomUUID().slice(0, 8);
-    const pool = await request("/api/v1/agent-pools", "POST", document({ name }), 201);
     const workspace = await request(api + "/organizations/default/workspaces", "POST",
-      document({ name, "execution-mode": "local", "agent-pool-id": pool.id }), 201);
+      document({ name, "execution-mode": "local" }), 201);
     const path = api + "/workspaces/" + workspace.id;
     const lineage = randomUUID();
     const bytes = JSON.stringify({ version: 4, terraform_version: "1.12.4", serial: 1, lineage, outputs: {}, resources: [] });

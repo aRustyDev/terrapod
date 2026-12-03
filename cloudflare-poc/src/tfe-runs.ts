@@ -259,7 +259,7 @@ export async function tfeRunRoutes(request: Request, env: ControlEnv, path: stri
     if (action !== "apply" && action !== "cancel" && action !== "discard") throw new HttpError(404, "Not found");
     const run = await runByID(env, parts[1]);
     await authorize(run.workspace_id, action);
-    if (request.body) {
+    if (request.body && request.headers.get("content-length") !== "0") {
       const input = record(await body(request));
       if (input.comment !== undefined && typeof input.comment !== "string") throw new HttpError(422, "Invalid comment");
     }
