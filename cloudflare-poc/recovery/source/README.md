@@ -36,3 +36,21 @@ are timezone-aware whole-second ISO strings converted to integer UTC seconds;
 numeric timestamps and fractional seconds are rejected rather than guessing units.
 Only uploaded configuration versions are included. Missing object bytes and
 mismatched nonempty state digests fail the export.
+
+For a disposable, quiesced local PostgreSQL beta.7 fixture and plaintext
+filesystem store, `extract_fixture.py` reads the three actual source tables in
+one read-only repeatable-read transaction and copies raw bytes from the store:
+
+```
+python3.14 extract_fixture.py --socket-dir /absolute/path/to/socket-dir \
+  --database fixture --store /absolute/path/to/store --bundle /private/tmp/bundle \
+  --sequence 1 --committed-at 1767225600 --fixture-quiesced
+```
+
+It requires local `psql` and local Unix-socket PostgreSQL; normal PostgreSQL
+local authentication applies. The flag is an operator attestation, not an
+independent quiescence or encryption check. The checkpoint is provided by the
+operator and is not derived from the transaction. Writes must remain stopped
+through the object copy, which occurs after the transaction. Timestamp fractions
+are truncated to whole UTC seconds. The tool does not back up PostgreSQL, decrypt
+objects, or verify the correctness of a production source.

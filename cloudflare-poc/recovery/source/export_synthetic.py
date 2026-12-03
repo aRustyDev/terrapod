@@ -22,7 +22,7 @@ def epoch(value):
 def identifier(prefix, value):
     return prefix + '-' + str(uuid.UUID(value))
 
-def export(data, destination):
+def export(data, destination, read_object=None):
     if data.get('synthetic') is not True:
         raise ValueError('only synthetic fixtures are supported')
     destination = pathlib.Path(destination)
@@ -32,7 +32,7 @@ def export(data, destination):
     objects.mkdir(mode=0o700)
     def put(key):
         # Object bytes are fixture UTF-8 strings; production needs a real decrypting reader.
-        raw = data['objects'][key].encode('utf-8')
+        raw = read_object(key) if read_object else data['objects'][key].encode('utf-8')
         digest = hashlib.sha256(raw).hexdigest()
         path = objects / digest
         if not path.exists():
