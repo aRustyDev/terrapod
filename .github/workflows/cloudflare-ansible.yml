@@ -1,0 +1,41 @@
+name: Cloudflare Ansible
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - cloudflare-poc/**
+      - .github/workflows/cloudflare-ansible.yml
+  push:
+    branches: [main]
+    paths:
+      - cloudflare-poc/**
+      - .github/workflows/cloudflare-ansible.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: configure-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  control:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare-poc
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+          cache: npm
+          cache-dependency-path: cloudflare-poc/package-lock.json
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: cloudflare-poc/transfer/go.mod
+          cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
