@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, triggers } from "cf/config";
 
 export default defineConfig(({ mode }) => {
   const name = process.env.TP_ANSIBLE_FIXTURE ?? "terrapod-ansible-qual-local";
@@ -12,6 +12,7 @@ export default defineConfig(({ mode }) => {
     compatibilityFlags: ["nodejs_compat"],
     workersDev: true,
     previewUrls: false,
+    triggers: [triggers.scheduled({ schedule: "* * * * *" })],
     observability: { enabled: true, redactQueryString: true, traces: { enabled: true } },
     env: {
       DB: bindings.d1({ name }),

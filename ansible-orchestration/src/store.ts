@@ -65,6 +65,14 @@ export class Controller implements Context {
     return decodeDefinition(row);
   }
 
+  async getDefinitions(kind: Kind, workspace: string, ids: string[]) {
+    const rows = await this.db.prepare(
+      "SELECT id, workspace, kind, revision, attributes FROM ansible_definitions" +
+      " WHERE kind = ? AND workspace = ? AND archived_at IS NULL AND id IN (SELECT value FROM json_each(?))",
+    ).bind(kind, workspace, JSON.stringify(ids)).all<DefinitionRow>();
+    return rows.results.map(decodeDefinition);
+  }
+
   async listDefinitions(kind: Kind, workspace: string, page: Page): Promise<Rows<Definition>> {
     const filter = " FROM ansible_definitions WHERE kind = ? AND workspace = ? AND archived_at IS NULL";
     const [records, count] = await this.db.batch<DefinitionRow & { total: number }>([

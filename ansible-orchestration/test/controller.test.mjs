@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
@@ -31,4 +32,41 @@ export async function worker(t, settings = {}) {
 test("manual job admission, pinned launch, workspace and pool scopes, and duplicate runner delivery", async t => {
   const { call } = await worker(t);
   await manualSmoke(call);
+});
+
+test("workflow authorization, approval replay, timeout and recovery branch", async t => {
+  const { call, db } = await worker(t);
+  const { api, job, workspace } = await import("./smoke.mjs");
+  const { randomUUID } = await import("node:crypto");
+  const jobTemplate = await call(api + "/job-templates", { method: "POST", expected: 201, data: job() });
+  const template = await call(api + "/workflow-templates", { method: "POST", expected: 201, data: {
+    "workspace-id": workspace, name: "Approval fixture",
+    survey: [{ name: "simulate", type: "boolean", default: true }],
+    nodes: [
+      { id: "gate", kind: "approval", "timeout-ms": 60_000 },
+      { id: "run", kind: "job", "template-id": jobTemplate.id, "answer-mapping": { dry_run: "simulate" } },
+      { id: "recover", kind: "job", "template-id": jobTemplate.id, "answer-mapping": { dry_run: "simulate" } },
+    ],
+    edges: [{ from: "gate", to: "run", on: "success" }, { from: "gate", to: "recover", on: "failure" }],
+  } });
+  const launch = async () => call(api + "/workflow-templates/" + template.id + "/launch", {
+    method: "POST", expected: 201, key: randomUUID(), data: {},
+  });
+  const action = (record, choice) => api + "/launches/" + record.id + "/nodes/gate/actions/" + choice;
+  const first = await launch();
+  await call(action(first, "approve"), { method: "POST", expected: 403 });
+  const approved = await call(action(first, "approve"), { method: "POST", actor: "approver" });
+  const replay = await call(action(first, "approve"), { method: "POST", actor: "approver" });
+  assert.equal(replay.attributes.revision, approved.attributes.revision);
+  assert.deepEqual(approved.attributes.nodes.map(node => node.status), ["succeeded", "queued", "skipped"]);
+  const second = await launch();
+  const denied = await call(action(second, "deny"), { method: "POST", actor: "approver" });
+  assert.deepEqual(denied.attributes.nodes.map(node => node.status), ["denied", "skipped", "queued"]);
+  const third = await launch();
+  const code = await build({ entryPoints: ["src/worker.ts"], bundle: true, platform: "node", format: "esm", write: false });
+  const { expireApprovals, controller } = await import("data:text/javascript;base64," + Buffer.from(code.outputFiles[0].text).toString("base64"));
+  await expireApprovals(controller({ DB: db }, "system:clock", third.attributes.nodes[0].deadline));
+  const expired = await call(api + "/launches/" + third.id);
+  assert.deepEqual(expired.attributes.nodes.map(node => node.status), ["timed-out", "skipped", "queued"]);
+  await call(action(third, "approve"), { method: "POST", actor: "approver", expected: 409 });
 });
