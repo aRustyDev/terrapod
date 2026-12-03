@@ -54,3 +54,10 @@ operator and is not derived from the transaction. Writes must remain stopped
 through the object copy, which occurs after the transaction. Timestamp fractions
 are truncated to whole UTC seconds. The tool does not back up PostgreSQL, decrypt
 objects, or verify the correctness of a production source.
+
+For an integration check against a disposable empty PostgreSQL container, run
+`python3.14 check_postgres_fixture.py CONTAINER`. The check creates tables and
+rows in that container's `postgres` database, so never point it at a real database.
+It exercises the actual SQL and verifies two state versions and a binary config
+archive. The fixture uses only the columns and types the extractor reads from
+the pinned models; it is not a full Alembic-created beta.7 schema.
