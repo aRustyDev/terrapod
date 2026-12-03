@@ -61,6 +61,89 @@ function requireModule(m: Module | null, actor: Actor, write = false): Module {
   return m;
 }
 
+// Validate gzip and tar incrementally: decompressed data and entry counts are
+// bounded, and no archive entry may escape the extraction root or be a link.
+async function validateModuleArchive(env: RegistryEnv, key: string): Promise<void> {
+  const object = await env.ARTIFACTS.get(key);
+  if (!object || !("body" in object)) throw new HttpError(503, 'Staged archive unavailable');
+  const reader = object.body.pipeThrough(new DecompressionStream('gzip')).getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const block = new Uint8Array(512);
+  let filled = 0, total = 0, remaining = 0, zeroBlocks = 0, entries = 0;
+  let paxBytes: number[] | null = null, pendingPath: string | null = null, pendingPax = false;
+  const fail = (): never => { throw new HttpError(400, 'Invalid or unsafe module archive'); };
+  const field = (bytes: Uint8Array) => decoder.decode(bytes.subarray(0, bytes.indexOf(0) < 0 ? bytes.length : bytes.indexOf(0)));
+  const number = (bytes: Uint8Array): number => {
+    const text = field(bytes).trim();
+    if (!/^[0-7]+$/.test(text)) return fail();
+    const value = parseInt(text, 8);
+    return Number.isSafeInteger(value) ? value : fail();
+  };
+  const safePath = (path: string) => {
+    if (!path || path.startsWith('/') || path.includes('\\') || /^[A-Za-z]:/.test(path) || path.split('/').some(p => p === '..' || p === '.')) fail();
+  };
+  const parsePax = (bytes: number[]) => {
+    const data = new Uint8Array(bytes); let offset = 0;
+    while (offset < data.length) {
+      let space = offset;
+      while (space < data.length && data[space] !== 32) space++;
+      const lengthText = decoder.decode(data.subarray(offset, space));
+      if (!/^[1-9][0-9]*$/.test(lengthText)) fail();
+      const length = Number(lengthText), end = offset + length;
+      if (!Number.isSafeInteger(length) || end > data.length || end <= space + 2 || data[end - 1] !== 10) fail();
+      const record = decoder.decode(data.subarray(space + 1, end - 1));
+      const equal = record.indexOf('='); if (equal < 1) fail();
+      const name = record.slice(0, equal), value = record.slice(equal + 1);
+      if (name === 'path') { if (pendingPath !== null) fail(); pendingPath = value; }
+      else if (!['mtime', 'atime', 'ctime', 'uid', 'gid', 'uname', 'gname'].includes(name)) fail();
+      offset = end;
+    }
+  };
+  const consume = (b: Uint8Array) => {
+    if (remaining) {
+      if (paxBytes) paxBytes.push(...b.subarray(0, Math.min(remaining, 512)));
+      remaining = Math.max(0, remaining - 512);
+      if (!remaining && paxBytes) { parsePax(paxBytes); paxBytes = null; }
+      return;
+    }
+    if (b.every(v => v === 0)) { zeroBlocks++; return; }
+    if (zeroBlocks) fail();
+    if (++entries > 100000) fail();
+    const expected = number(b.subarray(148, 156));
+    let checksum = 0; for (let i = 0; i < 512; i++) checksum += i >= 148 && i < 156 ? 32 : b[i];
+    if (expected !== checksum) fail();
+    const size = number(b.subarray(124, 136));
+    const kind = b[156];
+    const name = field(b.subarray(0, 100)), prefix = field(b.subarray(345, 500));
+    const path = prefix ? `${prefix}/${name}` : name;
+    if (kind === 120) {
+      if (pendingPax || size > 65536 || size === 0) fail();
+      safePath(path); pendingPax = true; paxBytes = [];
+    } else {
+      if (kind !== 0 && kind !== 48 && kind !== 53) fail();
+      if (kind === 53 && size !== 0) fail();
+      safePath(pendingPath ?? path); pendingPath = null; pendingPax = false;
+    }
+    remaining = size;
+  };
+  try {
+    while (true) {
+      const { value, done } = await reader.read(); if (done) break;
+      total += value.byteLength; if (total > 512 * 1024 * 1024) fail();
+      let at = 0;
+      while (at < value.length) {
+        const n = Math.min(512 - filled, value.length - at); block.set(value.subarray(at, at + n), filled); filled += n; at += n;
+        if (filled === 512) { consume(block); filled = 0; }
+      }
+    }
+    if (filled || remaining || paxBytes || pendingPax || zeroBlocks < 2) fail();
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, 'Invalid or unsafe module archive');
+  } finally { reader.releaseLock(); }
+}
+
 export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<Response | null> {
   const path = new URL(request.url).pathname;
   const cli = path.match(/^\/api\/(?:v2|tfe\/v2)\/registry\/modules\/([^/]+)\/([^/]+)\/([^/]+)\/(versions|([^/]+)\/download)$/);
@@ -109,6 +192,7 @@ export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<
     const key = `modules/${m.id}/${crypto.randomUUID()}.tar.gz`;
     const staged = await stageBody(request.body, env.ARTIFACTS, key, { maxBytes: 100 * 1024 * 1024 });
     if (!staged.size) { await env.ARTIFACTS.delete(key); throw new HttpError(400, 'Empty request body'); }
+    try { await validateModuleArchive(env, key); } catch (error) { await env.ARTIFACTS.delete(key); throw error; }
     const id = `modver-${crypto.randomUUID()}`;
     const created = new Date().toISOString();
     let inserted;

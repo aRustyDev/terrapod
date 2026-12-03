@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { gzipSync } from 'node:zlib';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -28,12 +29,22 @@ function setup() {
     async first() { if (failures.read && sql.includes('SELECT * FROM registry_module_versions')) throw new Error('read failed'); return db.prepare(sql).get(...args) ?? null; },
     async all() { return { results: db.prepare(sql).all(...args) }; },
     async run() { if (failures.beforeInsert && sql.includes('INSERT OR IGNORE INTO registry_module_versions')) throw new Error('write failed'); const changes = Number(db.prepare(sql).run(...args).changes); if (failures.afterInsert && sql.includes('INSERT OR IGNORE INTO registry_module_versions')) throw new Error('response lost'); return { meta: { changes } }; },
-  }; }, async all() { return { results: db.prepare(sql).all() }; } }; } }, ARTIFACTS: { objects, async delete(key) { objects.delete(key); } } };
+  }; }, async all() { return { results: db.prepare(sql).all() }; } }; } }, ARTIFACTS: { objects, async get(key) { const data = objects.get(key); return data ? { body: new Response(data).body } : null; }, async delete(key) { objects.delete(key); } } };
   const call = async (path, method = 'GET', body, auth = 'alice|write|{}') => {
+    if (method === 'PUT' && typeof body === 'string') body = archive('main.tf', body);
     const req = new Request(`https://registry.example${path}`, { method, headers: { authorization: auth }, ...(body === undefined ? {} : { body }) });
     try { return await moduleRoutes(req, env); } catch (e) { return new Response(e.message, { status: e.status || 500 }); }
   };
   return { call, objects, failures };
+}
+function archive(name, content = 'x', type = '0') {
+  const data = Buffer.from(content), header = Buffer.alloc(512);
+  const field = (offset, length, value) => header.write(value, offset, length, 'ascii');
+  field(0, 100, name); field(100, 8, '0000644\0'); field(108, 8, '0000000\0'); field(116, 8, '0000000\0');
+  field(124, 12, data.length.toString(8).padStart(11, '0') + '\0'); field(136, 12, '00000000000\0');
+  header.fill(32, 148, 156); field(156, 1, type); field(257, 6, 'ustar\0');
+  const sum = header.reduce((a, b) => a + b, 0); field(148, 8, sum.toString(8).padStart(6, '0') + '\0 ');
+  return gzipSync(Buffer.concat([header, data, Buffer.alloc((512 - data.length % 512) % 512), Buffer.alloc(1024)]));
 }
 const requireSQL = await readFile(join(dir, '../migrations/0010_modules.sql'), 'utf8');
 const base = '/api/v1/registry-modules/private/default/vpc/aws';
@@ -91,4 +102,23 @@ test('an uncertain uncommitted write retains its candidate', async () => {
   failures.beforeInsert = true;
   assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', 'x')).status, 500);
   assert.equal(objects.size, 1);
+});
+
+
+test('rejects malformed, absolute, traversal and link tar archives before publication', async () => {
+  const { call, objects } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  for (const bad of [Buffer.from('not gzip'), archive('/absolute'), archive('../escape'), archive('dir/../../escape'), archive('linked', '', '2'), archive('hardlink', '', '1'), gzipSync(Buffer.from('truncated tar'))]) {
+    assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', bad)).status, 400);
+    assert.equal(objects.size, 0);
+  }
+  assert.equal((await call('/api/v2/registry/modules/default/vpc/aws/1.0.0/download')).status, 404);
+  assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', archive('directory/main.tf'))).status, 200);
+});
+
+test('accepts Go archive/tar publisher format including PAX long paths', async () => {
+  const { call } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  const fixture = await readFile(join(dir, 'fixtures/go-publisher.tar.gz'));
+  assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', fixture)).status, 200);
 });
