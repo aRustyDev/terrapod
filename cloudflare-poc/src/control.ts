@@ -26,6 +26,7 @@ export interface StateEvent {
 }
 
 export interface ControlEnv {
+  UI_BROWSER_ENABLED?: string;
   MAINTENANCE_MODE?: string;
   COMPUTE?: Fetcher;
   OPERATOR_GATEWAY?: Fetcher;
@@ -702,7 +703,7 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
     return lock(request, env, ws, who, path[3]);
   }
   if (path.length !== 3) throw new HttpError(404, "Not found");
-  if (path[2] === "runs" && request.method === "GET" && /^\/api\/(?:tfe\/v2|v2)\//.test(new URL(request.url).pathname)) {
+  if (path[2] === "runs" && request.method === "GET" && (/^\/api\/(?:tfe\/v2|v2)\//.test(new URL(request.url).pathname) || (env.UI_BROWSER_ENABLED === "true" && new URL(request.url).pathname.startsWith("/api/v1/")))) {
     return listWorkspaceRuns(request, env, ws.id, async (workspaceID, permission) => {
       const capability = permission === "read" ? "run:read" : permission === "apply" ? "run:apply" : "run:cancel";
       requireCapability(who, workspaceID, capability);
@@ -1020,7 +1021,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
     ((path.length === 2 && ["PATCH", "DELETE"].includes(request.method)) ||
       (path.length === 3 && ["state-versions", "configuration-versions"].includes(path[2]) && request.method === "POST") ||
       (path.length === 4 && path[2] === "actions" && ["lock", "unlock", "force-unlock"].includes(path[3]) && request.method === "POST")) ||
-    request.method === "POST" && /^\/api\/(?:tfe\/v2|v2)\/runs(?:\/run-[a-f0-9-]{36}\/actions\/(?:apply|cancel|discard))?$/.test(pathname);
+    request.method === "POST" && (/^\/api\/(?:tfe\/v2|v2)\/runs(?:\/run-[a-f0-9-]{36}\/actions\/(?:apply|cancel|discard))?$/.test(pathname) || (env.UI_BROWSER_ENABLED === "true" && /^\/api\/v1\/runs(?:\/run-[a-f0-9-]{36}\/actions\/(?:apply|cancel|discard))?$/.test(pathname)));
   // Other mutations remain disabled until their D1 writes guard grant revocation.
   if (who.grants && !["GET", "HEAD"].includes(request.method) && !guardedIdentityMutation) {
     throw new HttpError(403, "Identity-authorized mutations are unavailable");
@@ -1031,6 +1032,66 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
         permission === "apply" ? "run:apply" : "run:cancel";
       requireCapability(who, workspaceID, capability);
     }, who.id, who.identityTokenHash);
+  }
+  if (env.UI_BROWSER_ENABLED === "true" && /^\/api\/(?:v1|terrapod\/v1)\/runs(?:\/|$)/.test(pathname)) {
+    const authorize = async (workspaceID: string, permission: string) => {
+      const capability = permission === "state-read" ? "state:read" : permission === "read" ? "run:read" : permission === "plan" ? "run:plan" : permission === "apply" ? "run:apply" : "run:cancel";
+      requireCapability(who, workspaceID, capability);
+    };
+    let adapted: Request | null = null;
+    let target = pathname.replace(/^\/api\/(?:v1|terrapod\/v1)\//, "/api/tfe/v2/");
+    if (pathname === "/api/v1/runs" && request.method === "POST") {
+      const input = await body(request);
+      const data = record(input.data), relationships = record(data.relationships);
+      const ws = record(record(relationships.workspace).data);
+      const workspaceID = string(ws.id, /^ws-[a-f0-9-]{36}$/, "workspace id");
+      if (ws.type !== "workspaces") throw new HttpError(422, "Invalid workspace relationship");
+      await authorize(workspaceID, "plan");
+      const attributes = record(data.attributes ?? {});
+      const supported = ["plan-only", "message", "target-addrs", "replace-addrs", "refresh", "refresh-only"];
+      for (const [name, value] of Object.entries(attributes)) {
+        if (supported.includes(name) || (name === "configure-after-apply" && value === false)) continue;
+        throw new HttpError(422, "Unsupported browser run option: " + name);
+      }
+      if (Object.keys(relationships).some(name => name !== "workspace")) {
+        throw new HttpError(422, "Browser runs use the workspace's latest committed configuration");
+      }
+      const cv = await env.DB.prepare("SELECT id FROM configuration_versions WHERE workspace_id = ? AND status = 'uploaded' AND uploaded_at IS NOT NULL AND speculative = 0 ORDER BY uploaded_at DESC, created_at DESC, id DESC LIMIT 1").bind(workspaceID).first<{id:string}>();
+      if (!cv) throw new HttpError(409, "No committed configuration version available");
+      relationships["configuration-version"] = {data:{type:"configuration-versions",id:cv.id}};
+      adapted = new Request(new URL(target, request.url), {method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify(input)});
+    } else if (/^\/api\/v1\/runs\/run-[a-f0-9-]{36}$/.test(pathname) && request.method === "GET") {
+      adapted = new Request(new URL(target, request.url), {method:"GET"});
+    } else if (/^\/api\/(?:v1|terrapod\/v1)\/runs\/run-[a-f0-9-]{36}\/(?:plan|apply)$/.test(pathname) && request.method === "GET") {
+      const phase = path[2];
+      target = "/api/tfe/v2/" + (phase === "plan" ? "plans/plan-" : "applies/apply-") + path[1].slice(4);
+      adapted = new Request(new URL(target, request.url), {method:"GET"});
+    } else if (/^\/api\/v1\/runs\/run-[a-f0-9-]{36}\/run-events$/.test(pathname) && request.method === "GET") {
+      adapted = new Request(new URL(target, request.url), {method:"GET"});
+    } else if (/^\/api\/v1\/runs\/run-[a-f0-9-]{36}\/actions\/(?:apply|cancel|discard)$/.test(pathname) && request.method === "POST" && !request.body) {
+      adapted = new Request(new URL(target, request.url), {method:"POST"});
+    }
+    if (adapted) return tfeRunRoutes(adapted, env, target, authorize, who.id, who.identityTokenHash);
+  }
+  if (env.UI_BROWSER_ENABLED === "true" && /^\/api\/terrapod\/v1\/workspaces\/ws-[a-f0-9-]{36}\/runs\/events$/.test(pathname) && request.method === "GET") {
+    const ws = await workspace(env, who, path[1]);
+    requireCapability(who, ws.id, "run:read");
+    // A bounded stream periodically asks the pinned UI to refresh its existing
+    // authorized list/detail endpoints, including after missed transitions.
+    let timer: ReturnType<typeof setInterval> | undefined;
+    let count = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const emit = () => {
+          controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify({event:"reconnect", workspace_id:ws.id}) + "\n\n"));
+          if (++count >= 6) { clearInterval(timer); controller.close(); }
+        };
+        emit();
+        timer = setInterval(emit, 5000);
+      },
+      cancel() { clearInterval(timer); },
+    });
+    return new Response(stream, {headers:{"content-type":"text/event-stream", "cache-control":"private, no-store"}});
   }
   if (path[0] === "identities" && path.length <= 2 && request.method === "GET" &&
       /^\/api\/(?:v1|terrapod\/v1)\//.test(pathname)) {
@@ -1195,7 +1256,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
     throw new HttpError(422, "Projects are not supported");
   }
   if (api === "organizations/default/workspaces" && request.method === "POST") return createWorkspace(request, env, who);
-  if (api === "organizations/default/workspaces" && request.method === "GET") {
+  if ((api === "organizations/default/workspaces" || (api === "workspaces" && pathname.startsWith("/api/v1/") && env.UI_BROWSER_ENABLED === "true")) && request.method === "GET") {
     const name = "%" + (url.searchParams.get("search[name]") ?? "").slice(0, 90) + "%";
     const sizeValue = url.searchParams.get("page[size]");
     const numberValue = url.searchParams.get("page[number]");

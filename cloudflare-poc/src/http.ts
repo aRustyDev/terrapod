@@ -27,7 +27,7 @@ export function hash(value: string): Buffer {
   return createHash("sha256").update(value).digest();
 }
 
-export async function body(request: Request, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
+export async function body(request: Pick<Request, "headers" | "body">, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
   if (!request.body || Number(request.headers.get("content-length")) > maxBytes) {
     throw new HttpError(request.body ? 413 : 400, "Invalid JSON body");
   }

@@ -56,6 +56,7 @@ async function runDocument(run: TfeRun, authorize: RunAuthorization) {
     "updated-at": new Date(run.updated_at * 1000).toISOString(),
     "plan-only": run.plan_only === 1,
     "save-plan": run.save_plan === 1,
+    "is-destroy": run.is_destroy === 1,
     "has-changes": run.has_changes === null || run.has_changes === undefined ? null : Boolean(run.has_changes),
     actions: { "is-confirmable": planned, "is-cancelable": cancellable, "is-discardable": planned },
     permissions: { "can-apply": planned && canApply, "can-cancel": cancellable && canCancel,
@@ -218,8 +219,7 @@ export async function tfeRunRoutes(request: Request, env: ControlEnv, path: stri
     return runEvents(env, run);
   }
   if (parts.length === 1 && parts[0] === "runs" && request.method === "POST") {
-    const clone = new Request(request.url, { method: "POST", headers: request.headers, body: request.clone().body });
-    const data = record((await body(clone)).data);
+    const data = record((await body(request.clone())).data);
     const relationships = record(data.relationships);
     const workspace = record(record(relationships.workspace).data);
     const workspaceID = string(workspace.id, /^ws-[a-f0-9-]{36}$/, "workspace id");
