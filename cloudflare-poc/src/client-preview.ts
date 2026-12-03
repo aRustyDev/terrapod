@@ -14,7 +14,7 @@ export function isPreviewRequest(method: string, path: string): boolean {
   return method === "GET" && /^\/organizations\/default\/workspaces\/[A-Za-z0-9_.-]+$/.test(api);
 }
 
-type WorkspaceMetadata = {
+type PreviewResource = {
   type: string;
   attributes: Record<string, unknown> & { permissions?: Record<string, boolean> };
 };
@@ -22,17 +22,18 @@ type WorkspaceMetadata = {
 export default {
   ...control,
   async fetch(request, env, ctx) {
-    if (!isPreviewRequest(request.method, new URL(request.url).pathname)) {
+    const pathname = new URL(request.url).pathname;
+    if (!isPreviewRequest(request.method, pathname)) {
       return json({ errors: [{ status: "404", title: "Route unavailable in the workspace preview" }] }, 404);
     }
     const response = await control.fetch(request, env, ctx);
-    if (!response.ok || !/\/workspaces(?:\/[^/]+)?$/.test(new URL(request.url).pathname) || request.method === "DELETE") {
+    if (!response.ok || !/\/(?:workspaces(?:\/[^/]+)?|entitlement-set)$/.test(pathname) || request.method === "DELETE") {
       return response;
     }
-    const body = await response.json<{ data: WorkspaceMetadata | WorkspaceMetadata[] }>();
+    const body = await response.json<{ data: PreviewResource | PreviewResource[] }>();
     for (const item of Array.isArray(body.data) ? body.data : [body.data]) {
-      if (item.type !== "workspaces") continue;
       item.attributes.operations = false;
+      if (item.type !== "workspaces") continue;
       item.attributes["plan-apply-enabled"] = false;
       const permissions = item.attributes.permissions;
       if (!permissions) continue;
