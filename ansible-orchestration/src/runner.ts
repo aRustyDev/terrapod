@@ -46,7 +46,7 @@ export async function handleRunner(ctx: Controller, runner: Runner, request: Req
         try {
           const launch = await ctx.mutateLaunch(candidate.launch_id, 'attempt.claimed', state => {
             const node = state.nodes.find(n => n.id === candidate.node);
-            if (state.workspace !== runner.workspace || !node || node.kind !== 'job' || node.status !== 'queued' || node.job?.pool !== runner.pool || state.status === 'cancelling' || state.status === 'cancelled') return false;
+            if (state.workspace !== runner.workspace || !node || node.kind !== 'job' || node.status !== 'queued' || node.job?.pool !== runner.pool || !['queued', 'running', 'awaiting-approval'].includes(state.status)) return false;
             node.status = 'running'; node.attempt = { id: attempt, runner: runner.id, claim: key, expiresAt: ctx.now + lease, sequence: 0 };
             return true;
           }, undefined, (state, mutation) => [ctx.db.prepare('INSERT INTO ansible_claims (runner, claim, attempt, launch_id, node) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM ansible_launches WHERE id=? AND mutation=?)').bind(runner.id, key, attempt, state.id, candidate.node, state.id, mutation)]);

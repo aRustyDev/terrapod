@@ -43,9 +43,11 @@ export const grant = "EXISTS (SELECT 1 FROM ansible_grants WHERE actor = ? AND w
 type CommitEffects = (launch: Launch, mutation: string) => D1PreparedStatement[];
 
 export class Controller implements Context {
-  constructor(readonly db: D1Database, readonly actor: string, readonly now: number, private adapters: ControllerAdapters) {}
+  constructor(readonly db: D1Database, readonly actor: string, private clock: number | (() => number), private adapters: ControllerAdapters) {}
 
-  asActor(actor: string) { return new Controller(this.db, actor, this.now, this.adapters); }
+  get now() { return typeof this.clock === "number" ? this.clock : this.clock(); }
+
+  asActor(actor: string) { return new Controller(this.db, actor, this.clock, this.adapters); }
 
   async require(workspace: string, capability: Capability) {
     const access = await this.db.prepare(
