@@ -25,3 +25,10 @@ test('busy, missing state and missing applied source do not create runs',async()
  db.exec("UPDATE workspaces SET latest_version='s' WHERE id='w'; UPDATE workspace_drift SET next_check_at=0"); await scheduleDrift(env,async()=>null);
  assert.equal(db.prepare('SELECT count(*) n FROM managed_runs').get().n,0); db.close();
 });
+test('unlinked checks select the latest actual applied uploaded configuration',async()=>{
+ const {db,env}=await fixture();
+ db.exec("INSERT INTO managed_runs(id,workspace_id,actor,status,created_at,updated_at,plan_only,has_changes,configuration_version_id) VALUES('ordinary','w','a','applying',1,1,0,1,'cv'); UPDATE managed_runs SET status='applied' WHERE id='ordinary'");
+ await setDriftSettings(env,'w',true,300); await scheduleDrift(env,async()=>null);
+ const run=db.prepare("SELECT * FROM managed_runs WHERE actor='system:drift'").get(); assert.equal(run.configuration_version_id,'cv'); assert.equal(run.base_version,'s');
+ db.prepare("UPDATE managed_runs SET status='failed' WHERE id=?").run(run.id); assert.equal((await driftAttributes(env,'w'))['drift-status'],'errored'); db.close();
+});
