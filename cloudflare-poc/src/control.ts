@@ -56,6 +56,7 @@ export interface ControlEnv {
   UPSTREAM_POLICY_DISABLED?: string;
   UPSTREAM_CLOUD_IDENTITY_DISABLED?: string;
   LOCAL_STAGING?: string;
+  FIXTURE_TERRAPOD_VERSION?: string;
   FIXTURE_HTTP_TRANSFERS?: string;
   R2_ACCOUNT_ID?: string;
   R2_STAGING_BUCKET?: string;
@@ -254,6 +255,7 @@ function workspaceResource(ws: Workspace, who: Actor, request: Request) {
   return {
     ...resource("workspaces", ws.id, {
       name: ws.name,
+      ...(!tfe ? { engine: "terraform" } : {}),
       description: "",
       "execution-mode": tfe && ws.execution_mode === "remote" ? "agent" : ws.execution_mode,
       "auto-apply": false,
@@ -632,10 +634,20 @@ function executionMode(value: unknown): "local" | "remote" {
   return mode === "agent" ? "remote" : mode as "local" | "remote";
 }
 
+function validateNativeWorkspaceAttributes(request: Request, attrs: Record<string, unknown>, data: Record<string, unknown>): void {
+  if (!/^\/api\/(?:v1|terrapod\/v1)\//.test(new URL(request.url).pathname)) return;
+  if (data.relationships !== undefined && Object.keys(record(data.relationships)).length) throw new HttpError(422, "Unsupported workspace relationship");
+  const supported = new Set(["name", "engine", "execution-mode", "working-directory", "agent-pool-id", "agent-pool-ids"]);
+  if (Object.keys(attrs).some(key => !supported.has(key))) throw new HttpError(422, "Unsupported workspace attribute");
+}
+
 async function createWorkspace(request: Request, env: ControlEnv, who: Actor): Promise<Response> {
   admin(who);
-  const attrs = record(record((await body(request)).data).attributes);
+  const data = record((await body(request)).data);
+  const attrs = record(data.attributes);
+  validateNativeWorkspaceAttributes(request, attrs, data);
   const name = string(attrs.name, workspaceName, "workspace name");
+  if (attrs.engine !== undefined && attrs.engine !== "terraform") throw new HttpError(422, "Unsupported workspace engine");
   const mode = executionMode(attrs["execution-mode"] ?? "remote");
   const directory = workingDirectory(attrs["working-directory"] ?? "");
   const pools = workspacePoolInput(attrs);
@@ -667,7 +679,10 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
   if (path.length === 2 && request.method === "PATCH") {
     if (who.grants) requireCapability(who, ws.id, "workspace:write");
     else admin(who);
-    const attrs = record(record((await body(request)).data).attributes);
+    const data = record((await body(request)).data);
+    const attrs = record(data.attributes);
+    validateNativeWorkspaceAttributes(request, attrs, data);
+    if (attrs.engine !== undefined) throw new HttpError(422, "Workspace engine cannot be changed");
     const name = attrs.name === undefined ? null : string(attrs.name, workspaceName, "workspace name");
     const mode = attrs["execution-mode"] === undefined ? null : executionMode(attrs["execution-mode"]);
     const directory = attrs["working-directory"] === undefined ? null : workingDirectory(attrs["working-directory"]);
@@ -801,7 +816,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
   }
   if (pathname === "/.well-known/terraform.json" && request.method === "GET") {
     const login = identityDiscovery(env);
-    return Response.json({ "tfe.v2": "/api/tfe/v2/", ...(login ? { "login.v1": login } : {}) });
+    return Response.json({ "tfe.v2": "/api/tfe/v2/", ...(env.FIXTURE_TERRAPOD_VERSION ? { "terrapod-version": env.FIXTURE_TERRAPOD_VERSION } : {}), ...(login ? { "login.v1": login } : {}) });
   }
   const identity = await identityRoutes(request, env);
   if (identity) return identity;
@@ -1194,8 +1209,13 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
   if (api === "organizations/default/projects" && ["GET", "POST"].includes(request.method)) {
     throw new HttpError(422, "Projects are not supported");
   }
-  if (api === "organizations/default/workspaces" && request.method === "POST") return createWorkspace(request, env, who);
-  if (api === "organizations/default/workspaces" && request.method === "GET") {
+  const native = /^\/api\/(?:v1|terrapod\/v1)(?:\/|$)/.test(pathname);
+  const workspaceCollection = api === "organizations/default/workspaces" || (native && api === "workspaces");
+  if (workspaceCollection && request.method === "POST") return createWorkspace(request, env, who);
+  if (workspaceCollection && request.method === "GET") {
+    if (native && url.searchParams.has("filter[engine]") && url.searchParams.get("filter[engine]") !== "terraform") {
+      return json({ data: [], meta: { pagination: { "current-page": 1, "page-size": 1, "total-count": 0, "total-pages": 1 } } });
+    }
     const name = "%" + (url.searchParams.get("search[name]") ?? "").slice(0, 90) + "%";
     const sizeValue = url.searchParams.get("page[size]");
     const numberValue = url.searchParams.get("page[number]");
@@ -1227,6 +1247,11 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
   if (path.length === 4 && path.slice(0, 3).join("/") === "organizations/default/workspaces" && request.method === "GET") {
     const ws = await workspace(env, who, path[3], "name");
     requireCapability(who, ws.id, "workspace:read");
+    return json({ data: workspaceResource(ws, who, request) });
+  }
+  if (native && path[0] === "workspaces" && path.length === 2 && request.method === "GET" && !/^ws-[a-f0-9-]{36}$/.test(path[1])) {
+    const ws = await workspace(env, who, path[1], "name");
+    if (!permitted(who, ws.id, "workspace:read")) throw new HttpError(404, "Workspace not found");
     return json({ data: workspaceResource(ws, who, request) });
   }
   if (path[0] === "workspaces" && path[1]) return workspaceRoutes(request, env, who, path);

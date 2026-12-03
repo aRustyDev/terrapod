@@ -84,7 +84,7 @@ before(async () => {
       modules: [{ type: "ESModule", path: "control.mjs", contents: controlScript }],
       compatibilityDate: "2026-11-18", compatibilityFlags: ["nodejs_compat"],
       bindings: {
-        ADMIN_TOKEN: admin, TRANSFER_TOKEN: gatewayToken, RUNNER_TOKEN: runnerToken,
+        ADMIN_TOKEN: admin, TRANSFER_TOKEN: gatewayToken, RUNNER_TOKEN: runnerToken, FIXTURE_TERRAPOD_VERSION: "2.0.0-beta.7",
         GRANT_SIGNING_KEY: grantKey,
         TRANSFER_URL: transfer, PUBLIC_URL: proxyOrigin, LOCAL_STAGING: "true", OPERATOR_STATE_GATEWAY_ENABLED: "true",
       },
@@ -231,6 +231,25 @@ function upload(version, bytes) {
 async function current(id, token = admin) {
   return attributes(await request(api + "/workspaces/" + id + "/current-state-version", "GET", undefined, token), 200);
 }
+
+test("release Go SDK exercises native workspace lifecycle and scoped denial", { skip: !process.env.TP_PINNED_SDK }, async () => {
+  const principal = "usr-" + randomBytes(32).toString("hex"), token = "cli." + randomBytes(32).toString("base64url");
+  await db.prepare("INSERT INTO identity_principals VALUES (?,?,?,?)").bind(principal, "provider", principal, null).run();
+  await db.prepare("INSERT INTO identity_tokens (token_hash,principal_id,expires_at) VALUES (?,?,unixepoch()+3600)")
+    .bind(createHash("sha256").update(token).digest("hex"), principal).run();
+  const limited = await newWorkspace("sdk-limited", "local");
+  await db.prepare("INSERT INTO identity_grants VALUES (?, ?, ?)").bind(principal, limited, "workspace:write").run();
+  const sdkSource = process.env.TP_PINNED_SDK;
+  assert.ok(sdkSource, "set TP_PINNED_SDK to the pinned release go-terrapod directory");
+  const dir = join(sandbox, "sdk-client");
+  await (await import("node:fs/promises")).mkdir(dir);
+  await writeFile(join(dir, "go.mod"), `module fixture\n\ngo 1.26.11\n\nrequire github.com/mattrobinsonsre/terrapod/go-terrapod v0.0.0\nreplace github.com/mattrobinsonsre/terrapod/go-terrapod => ${sdkSource}\n`);
+  await writeFile(join(dir, "main.go"), await readFile(new URL("test/sdk-client.go", repo)));
+  const result = await run("go", ["run", "-ldflags", "-X github.com/mattrobinsonsre/terrapod/go-terrapod.SDKVersion=2.0.0-beta.7", "."], {
+    cwd: dir, env: { ...process.env, GOWORK: "off", GOCACHE: join(sandbox, "go-cache"), SDK_BASE: "http://127.0.0.1:" + proxy.address().port, SDK_TOKEN: admin, SDK_DENIED_TOKEN: token }, timeout: 120000,
+  });
+  assert.match(result.stdout, /SDK lifecycle passed/);
+});
 
 test("workspace pagination preserves the full list and scopes counts to the caller", async () => {
   const ids = [];
