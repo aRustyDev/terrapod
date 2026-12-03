@@ -66,7 +66,7 @@ return await listenerRoutes(request,env,path);
   const db = await miniflare.getD1Database("DB");
   for (const file of (await readdir(new URL("../migrations/",import.meta.url))).filter(name=>name.endsWith(".sql")).sort()) {
     const schema = await readFile(new URL("../migrations/" + file, import.meta.url), "utf8");
-    for (const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) await db.prepare(statement.trim()).run();
+    for (const statement of schema.replace(/^--.*$/gm, "").trim().split(/\n(?=CREATE|ALTER|DROP)/)) await db.prepare(statement.trim()).run();
   }
 });
 
