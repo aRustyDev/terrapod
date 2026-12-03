@@ -92,8 +92,7 @@ export async function admitRun(request: Request, env: RunEnv, workspaceID: strin
 }
 
 /** The caller resolves the workspace and checks run:plan before admission. */
-export async function admitConfiguredRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string): Promise<Response> {
-  const data = record((await body(request)).data);
+export async function admitConfiguredRun(data: Record<string, unknown>, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string): Promise<Response> {
   const attrs = record(data.attributes ?? {});
   const relationships = record(data.relationships);
   const cv = record(record(relationships["configuration-version"]).data);
