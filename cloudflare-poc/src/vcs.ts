@@ -1,4 +1,4 @@
-import { HttpError, json, record, string } from "./http";
+import { HttpError, record, string } from "./http";
 import { createVcsProvider, normalizeWebhook, parseRepository, repositoryAllowed, verifyWebhook } from "./vcs-providers";
 import { getActiveConnection } from "./vcs-connections";
 
@@ -112,10 +112,18 @@ export async function vcsBindingResource(env: VcsEnv, id: string) {
 }
 export async function vcsRefs(env: VcsEnv, id: string) {
   const bound = vcsEnabled(env) && await binding(env, id);
-  if (!bound) throw new HttpError(404, "Workspace has no VCS connection");
+  if (!vcsEnabled(env)) throw new HttpError(404, "Not found");
+  if (!bound) throw new HttpError(422, "Workspace has no VCS connection");
   const provider = await providerFor(env, bound.connection_id, bound.repository);
-  const refs = await provider.listRefs(bound.repository);
-  return json({ data: refs.map(ref => ({ type: "vcs-refs", id: ref.name, attributes: ref })) });
+  const [refs, branch] = await Promise.all([
+    provider.listRefs(bound.repository),
+    bound.branch || provider.defaultBranch(bound.repository),
+  ]);
+  return Response.json({
+    branches: refs.filter(ref => ref.kind === "branch").map(({name,sha}) => ({name,sha})),
+    tags: refs.filter(ref => ref.kind === "tag").map(({name,sha}) => ({name,sha})),
+    "default-branch": branch,
+  });
 }
 
 async function stage(env: VcsEnv, provider: Awaited<ReturnType<typeof providerFor>>, bound: Binding, commit: string) {

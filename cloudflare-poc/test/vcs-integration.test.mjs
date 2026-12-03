@@ -34,6 +34,11 @@ for (const provider of ['github','gitlab']) test(`fixture ${provider} workflow f
   assert.equal(response.status,201,await response.clone().text()); const connection=(await response.json()).data.id;
   const wsResponse=await call('/api/tfe/v2/organizations/default/workspaces','POST',{data:{attributes:{name:'vcs-fixture','vcs-repo-url':`https://${provider}.com/fixture/terraform`},relationships:{'vcs-connection':{data:{type:'vcs-connections',id:connection}}}}});
   assert.equal(wsResponse.status,201,await wsResponse.clone().text()); const workspace=(await wsResponse.json()).data.id;
+  const refs = await call('/api/v1/workspaces/'+workspace+'/vcs-refs');
+  assert.equal(refs.status, 200);
+  assert.deepEqual(await refs.json(), {
+    branches: [{name:'main',sha},{name:'feature',sha}], tags: [], 'default-branch': 'main',
+  });
   const payload=JSON.stringify(provider==='github'?{installation:{id:1},ref:'refs/heads/main',after:sha,repository:{full_name:'fixture/terraform'}}:{object_kind:'push',ref:'refs/heads/main',after:sha,project:{path_with_namespace:'fixture/terraform',git_http_url:'https://gitlab.com/fixture/terraform'}});
   const signature='sha256='+createHmac('sha256',secret).update(payload).digest('hex');
   const path='/api/v1/vcs-events/'+provider; const headers=provider==='github'?{'x-github-event':'push','x-hub-signature-256':signature}:{'x-gitlab-event':'Push Hook','x-gitlab-token':secret};
