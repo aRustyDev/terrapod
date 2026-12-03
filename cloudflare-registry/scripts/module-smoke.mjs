@@ -68,5 +68,26 @@ for (const [index, client] of clients.entries()) {
   await run(client, ["init", "-input=false", "-no-color"], { cwd: directory, env });
   assert.equal(await readFile(join(directory, ".terraform/modules/fixture/main.tf"), "utf8"), fixture);
 }
+const reserve = await request(`/api/v1/registry-modules/private/default/${name}/fixture/versions`, {
+  method: "POST",
+  headers: { ...headers("publisher"), "content-type": "application/vnd.api+json" },
+  body: JSON.stringify({ data: { type: "registry-module-versions", attributes: { version: "1.0.1" } } }),
+});
+assert.equal(reserve.status, 201, await reserve.clone().text());
+const upload = new URL((await reserve.json()).data.links.upload);
+assert.equal(upload.origin, new URL(origin).origin);
+const archivePath = join(work, "staged.tar.gz");
+const tarOptions = process.platform === "darwin" ? ["--no-xattrs", "--no-acls", "--no-mac-metadata"] : [];
+await run("tar", [...tarOptions, "-czf", archivePath, "-C", source, "."], {
+  env: { ...process.env, COPYFILE_DISABLE: "1" },
+});
+const stagedBytes = await readFile(archivePath);
+const uploaded = await fetch(upload, { method: "PUT", body: stagedBytes, headers: { "content-type": "application/gzip" } });
+assert.ok(uploaded.ok, await uploaded.text());
+const staged = await request(path.replace("/1.0.0/", "/1.0.1/"), { headers: headers("reader") });
+assert.equal(staged.status, 204);
+const stagedGrant = new URL(staged.headers.get("x-terraform-get"));
+assert.equal(stagedGrant.origin, new URL(origin).origin);
+assert.deepEqual(Buffer.from(await (await fetch(stagedGrant)).arrayBuffer()), stagedBytes);
 console.log(JSON.stringify({ module: name, version, bytes: archive.length,
-  sha256: createHash("sha256").update(archive).digest("hex"), clients: clients.length }));
+  sha256: createHash("sha256").update(archive).digest("hex"), clients: clients.length, staged: true }));
