@@ -19,7 +19,7 @@ let directory, signer, miniflare, origin;
 before(async () => {
   directory = await mkdtemp(join(tmpdir(), "listener-enrollment-"));
   const keyPath = join(directory, "ca.key"), certPath = join(directory, "ca.crt"), binary = join(directory, "listener-ca");
-  const openssl = process.env.TP_OPENSSL_BIN ?? "/opt/homebrew/opt/openssl@3/bin/openssl";
+  const openssl = process.env.TP_OPENSSL_BIN ?? "openssl";
   await run(openssl, ["genpkey", "-algorithm", "ED25519", "-out", keyPath]);
   await run(openssl, ["req", "-x509", "-new", "-key", keyPath, "-out", certPath, "-subj", "/CN=test-ca", "-days", "2",
     "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"]);
