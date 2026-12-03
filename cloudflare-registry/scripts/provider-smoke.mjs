@@ -57,8 +57,11 @@ try {
   const metadata = await (await call(`${cliBase}/default/${name}/${version}/download/${os}/${arch}`)).json();
   if (metadata.filename !== filename || metadata.shasum !== sha || !metadata.signing_keys?.gpg_public_keys?.length) throw new Error('Invalid provider download metadata');
   for (const key of ['download_url','shasums_url','shasums_signature_url']) if (new URL(metadata[key]).origin !== origin.origin) throw new Error(`${key} points outside registry origin`);
-  const sums = await (await call(new URL(metadata.shasums_url).pathname)).text();
-  const sig = await (await call(new URL(metadata.shasums_signature_url).pathname)).arrayBuffer();
+  const sumsResponse = await fetch(metadata.shasums_url, {redirect:'manual'});
+  const sigResponse = await fetch(metadata.shasums_signature_url, {redirect:'manual'});
+  if (!sumsResponse.ok || !sigResponse.ok) throw new Error('Checksum grant download failed');
+  const sums = await sumsResponse.text();
+  const sig = await sigResponse.arrayBuffer();
   if (sums !== manifest) throw new Error('Returned manifest differs from published manifest');
   const advertisedKey = await openpgp.readKey({armoredKey:metadata.signing_keys.gpg_public_keys[0].ascii_armor});
   const signatureText = new TextDecoder().decode(sig);

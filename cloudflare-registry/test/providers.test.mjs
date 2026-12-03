@@ -34,6 +34,9 @@ test('signed provider publication gates platforms and serves both mirror paths',
  const result=await call('/api/tfe/v2/registry/providers/default/example/1.0.0/download/linux/amd64','GET',undefined,'reader');
  assert.equal(result.status,200); const payload=await result.json(); assert.equal(payload.shasum,sha); assert.ok(payload.signing_keys.gpg_public_keys[0].ascii_armor);
  assert.deepEqual(Buffer.from(await (await mf.dispatchFetch(payload.download_url)).arrayBuffer()),data);
+ const sums=await mf.dispatchFetch(payload.shasums_url); assert.equal(sums.status,200); assert.equal(await sums.text(),manifest);
+ const sigResponse=await mf.dispatchFetch(payload.shasums_signature_url); assert.equal(sigResponse.status,200); assert.equal(await sigResponse.text(),signature);
+ assert.equal((await mf.dispatchFetch('https://test'+base+'/shasums')).status,401);
  for (const prefix of ['/api/v1/provider-mirror','/v1/providers']) { const mirror=await call(prefix+'/test/default/example/1.0.0.json','GET',undefined,'reader'); assert.equal(mirror.status,200); assert.deepEqual((await mirror.json()).archives.linux_amd64.hashes,[`zh:${sha}`]); }
 });
 
