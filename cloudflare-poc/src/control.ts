@@ -16,7 +16,7 @@ import { upstreamArtifactTransferRoute } from "./upstream-artifact-transfer";
 import { upstreamApplyResult, upstreamArtifactLease, upstreamPlanResult, upstreamPostResultArtifact,
   upstreamRunnerRead, upstreamRunnerWrite, upstreamStateDiverged } from "./upstream-runner";
 import { configureRunner } from "./configure";
-import { configureOperatorRoute } from "./configure-api";
+import { admitNativeConfigure, configureOperatorRoute } from "./configure-api";
 import { signedConfigureLogRoute } from "./configure-reads";
 import { operatorGatewayRoute, runnerGatewayRoute } from "./operator-gateway";
 
@@ -1007,6 +1007,17 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
     return tfeLogRoute(request, env, pathname);
   }
   const who = await actor(request, env);
+  if (native?.[1] === "runs" && request.method === "POST") {
+    const configured = await admitNativeConfigure(request, env, {
+      id: who.id, tokenHash: who.identityTokenHash,
+      authorize: (workspaceID, capability) => {
+        if (who.run || (who.workspace && !who.grants)) throw new HttpError(403, "Operator identity required");
+        requireCapability(who, workspaceID, capability);
+      },
+      admin: () => admin(who),
+    });
+    if (configured) return configured;
+  }
   if (env.CONFIGURE_ENABLED === "true" && native && !who.run && (!who.workspace || who.grants)) {
     const configured = await configureOperatorRoute(request, env, path, {
       id: who.id, tokenHash: who.identityTokenHash,

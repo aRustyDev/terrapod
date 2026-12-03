@@ -29,8 +29,9 @@ test('standalone claim, lease, artifacts and fenced completion', async () => {
   await db.prepare("INSERT INTO workspaces(id,name,created_at) VALUES('ws','ws',1)").run();
   const archive='fixture', sha=createHash('sha256').update(archive).digest('hex'); await bucket.put('archive',archive);
   const spec={archiveSha256:sha,imageDigest:'sha256:'+'a'.repeat(64),configDirectory:'.',playbook:'test.yml',inventoryPaths:[],declaredInventory:{all:{}},dynamicInventory:false,inventoryScripts:false,limit:'all',hardLimit:'all'};
-  const create=await fetch(base+'/create',{method:'POST',body:JSON.stringify({pool:'pool',archiveKey:'archive',spec,deadlineSeconds:300})}); assert.equal(create.status,200,await create.clone().text()); const {id}=await create.json();
+  const create=await fetch(base+'/create',{method:'POST',body:JSON.stringify({pool:'pool',archiveKey:'archive',spec:{...spec,derivedBaseline:{injected:true}},deadlineSeconds:300})}); assert.equal(create.status,200,await create.clone().text()); const {id}=await create.json();
   const claim=await fetch(base+'/api/v1/configure-runner/claim',{method:'POST',headers:{authorization:'Bearer pool-secret'}}); assert.equal(claim.status,200,await claim.clone().text()); const c=await claim.json();
+  assert.equal(c.spec.derivedBaseline,undefined);
   const url=base+'/api/v1/configure-runner/attempts/'+c.attemptId, headers={authorization:'Bearer '+c.leaseToken,'x-terrapod-fence':String(c.fence)};
   assert.equal(await (await fetch(url+'/archive',{headers})).text(),archive);
   assert.equal((await fetch(url+'/heartbeat',{method:'POST',headers})).status,204);
@@ -38,8 +39,18 @@ test('standalone claim, lease, artifacts and fenced completion', async () => {
   assert.equal((await put('/targets',JSON.stringify([{name:'host',identity:'a'.repeat(64)}]))).status,204);
   assert.equal((await put('/complete',JSON.stringify({outcome:'success',exitCode:0,hosts:[]}))).status,409);
   for(const k of ['log','events','payloads']) {const r=await put('/artifacts/'+k,k); assert.equal(r.status,204,await r.text());}
-  const done=await put('/complete',JSON.stringify({outcome:'success',exitCode:0,hosts:[{name:'host',ok:1,changed:0,failures:0,unreachable:0,ignored:0,rescued:0,skipped:0,sawUnreachable:false}]})); assert.equal(done.status,204,await done.text());
-  assert.equal((await (await fetch(base+'/read?id='+id)).json()).status,'succeeded');
+  const inventorySnapshot={configDigest:'a'.repeat(64),groupsDigest:'b'.repeat(64),hosts:{host:'c'.repeat(64)}};
+  const result={outcome:'success',exitCode:0,hosts:[{name:'host',ok:1,changed:0,failures:0,unreachable:0,ignored:0,rescued:0,skipped:0,sawUnreachable:false}]};
+  for (const bad of [{...inventorySnapshot,groupsDigest:'invalid'}, {...inventorySnapshot,hosts:[]},
+                     {...inventorySnapshot,hosts:{'not a host':'c'.repeat(64)}}, {...inventorySnapshot,hosts:{}}]) {
+    assert.equal((await put('/complete',JSON.stringify({...result,inventorySnapshot:bad}))).status,422);
+  }
+  assert.equal((await put('/complete',JSON.stringify({...result,outcome:'failure',exitCode:2,inventorySnapshot}))).status,422);
+  assert.equal((await put('/complete',JSON.stringify({...result,hosts:[],inventorySnapshot}))).status,422);
+  const done=await put('/complete',JSON.stringify({...result,inventorySnapshot})); assert.equal(done.status,204,await done.text());
+  const success=await (await fetch(base+'/read?id='+id)).json();
+  assert.equal(success.status,'succeeded');
+  assert.deepEqual(JSON.parse(success.result).inventorySnapshot,inventorySnapshot);
   assert.equal(await (await fetch(base+'/artifact?id='+id)).text(),'log');
   assert.equal((await fetch(url+'/heartbeat',{method:'POST',headers})).status,409);
   assert.equal((await db.prepare("SELECT lock_owner FROM workspaces WHERE id='ws'").first()).lock_owner,null);

@@ -1,6 +1,7 @@
 import { configureLogURL, serveConfigureEvents, serveConfigureLog } from "./configure-reads";
 import { runByID } from "./runs";
 import { configurationArchiveDigest } from "./configure-archive";
+import { configureOperatorSpec } from "./configure-inventory-snapshot";
 import { cancelConfigure, readConfigureArtifact, validateConfigureSpec } from "./configure";
 import { body, HttpError, integer, json, record, string } from "./http";
 import type { ControlEnv } from "./control";
@@ -41,10 +42,11 @@ interface Host {
   sawUnreachable: boolean;
 }
 
-function document(run: Pick<ConfigureRun, "id" | "workspace_id" | "status" | "pool" | "created_at" | "source_run" | "parent_run_id">) {
+function document(run: Pick<ConfigureRun, "id" | "workspace_id" | "status" | "pool" | "created_at" | "source_run" | "parent_run_id">,
+  type: "configure-runs" | "runs" = "configure-runs") {
   return { data: {
-    id: run.id, type: "configure-runs",
-    attributes: { status: run.status, "run-kind": run.parent_run_id ? "full" : "configure", pool: run.pool,
+    id: run.id, type,
+    attributes: { status: run.status, "is-configure": !run.parent_run_id, "run-kind": run.parent_run_id ? "full" : "configure", pool: run.pool,
       "created-at": new Date(run.created_at * 1000).toISOString() },
     relationships: { workspace: { data: { type: "workspaces", id: run.workspace_id } },
       ...(run.parent_run_id ? { "parent-run": { data: { type: "runs", id: run.parent_run_id } } } : {}),
@@ -63,7 +65,7 @@ const configureIDPattern = new RegExp("^(?:cfg|run)-" + idSuffix + "$");
 function poolSettings(env: ControlEnv, input: Record<string, unknown>, digest: string) {
   if (!env.CONFIGURE_POOL_ID || !env.CONFIGURE_POOL_TOKEN) throw new HttpError(503, "Configure pool unavailable");
   if (input.pool !== undefined && input.pool !== env.CONFIGURE_POOL_ID) throw new HttpError(422, "Configure pool unavailable");
-  const spec = { ...record(input.spec), archiveSha256: digest };
+  const spec = configureOperatorSpec({ ...record(input.spec), archiveSha256: digest });
   validateConfigureSpec(spec);
   const deadline = integer(input["deadline-seconds"] ?? 1200, 1, 86400, "configure deadline");
   return { pool: env.CONFIGURE_POOL_ID, spec: JSON.stringify(spec), deadline };
@@ -91,26 +93,88 @@ async function optIn(request: Request, env: ControlEnv, workspaceID: string, who
   return new Response(null, { status: 204 });
 }
 
+interface ConfigureWorkspaceSettings { pool: string; spec: string; deadline_seconds: number }
+
 async function admit(request: Request, env: ControlEnv, workspaceID: string, who: Operator): Promise<Response> {
   who.authorize(workspaceID, "run:apply");
   const input = await body(request);
   const configuration = string(input["configuration-version"], new RegExp("^cv-" + idSuffix + "$"), "configuration version");
+  return admitConfigureRun(env, workspaceID, who, configuration, input);
+}
+
+async function admitConfigureRun(env: ControlEnv, workspaceID: string, who: Operator,
+  configuration: string | null, input: Record<string, unknown>, workspaceSettings?: ConfigureWorkspaceSettings): Promise<Response> {
   const cv = await env.DB.prepare(
-    "SELECT object_key,encryption_transfer_id FROM configuration_versions" +
-    " WHERE id=? AND workspace_id=? AND status='uploaded' AND speculative=0 AND object_key IS NOT NULL AND size>0",
-  ).bind(configuration, workspaceID).first<{ object_key: string; encryption_transfer_id: string | null }>();
-  if (!cv) throw new HttpError(422, "An uploaded configuration version is required");
+    "SELECT id,object_key,encryption_transfer_id FROM configuration_versions" +
+    " WHERE (? IS NULL OR id=?) AND workspace_id=? AND status='uploaded' AND speculative=0 AND object_key IS NOT NULL AND size>0" +
+    " ORDER BY uploaded_at DESC,created_at DESC,id DESC LIMIT 1",
+  ).bind(configuration, configuration, workspaceID).first<{ id: string; object_key: string; encryption_transfer_id: string | null }>();
+  if (!cv) throw new HttpError(422, "An uploaded, non-speculative configuration version is required");
   const settings = poolSettings(env, input, await configurationArchiveDigest(env, cv.object_key, cv.encryption_transfer_id));
+  const recipeGuard = workspaceSettings ?
+    " AND EXISTS (SELECT 1 FROM workspace_configure_handoffs h WHERE h.workspace_id=w.id AND h.pool=? AND h.spec=? AND h.deadline_seconds=?)" : "";
   const run = await env.DB.prepare(
     "INSERT INTO configure_runs (id,workspace_id,actor,pool,archive_key,spec,deadline_seconds,status,created_at," +
     " archive_configuration_id,archive_transfer_id,archive_plain_size)" +
     " SELECT ?,w.id,?,?,cv.object_key,?,?,'queued',unixepoch(),cv.id,cv.encryption_transfer_id,cv.size" +
     " FROM workspaces w JOIN configuration_versions cv ON cv.workspace_id=w.id AND cv.id=?" +
-    " WHERE w.id=? AND" + available + " AND cv.status='uploaded' AND cv.speculative=0 AND cv.object_key=?" + applyGrant + " RETURNING *",
-  ).bind("cfg-" + crypto.randomUUID(), who.id, settings.pool, settings.spec, settings.deadline, configuration,
-    workspaceID, cv.object_key, who.id, who.id, who.tokenHash ?? null).first<ConfigureRun>();
+    " WHERE w.id=? AND" + available + " AND cv.status='uploaded' AND cv.speculative=0 AND cv.object_key=?" +
+    applyGrant + recipeGuard + " RETURNING *",
+  ).bind("cfg-" + crypto.randomUUID(), who.id, settings.pool, settings.spec, settings.deadline, cv.id,
+    workspaceID, cv.object_key, who.id, who.id, who.tokenHash ?? null,
+    ...(workspaceSettings ? [workspaceSettings.pool, workspaceSettings.spec, workspaceSettings.deadline_seconds] : [])).first<ConfigureRun>();
   if (!run) throw new HttpError(409, "Workspace cannot admit a configure run");
-  return json(document(run), 201);
+  return json(document(run, workspaceSettings ? "runs" : "configure-runs"), 201);
+}
+
+export async function admitNativeConfigure(request: Request, env: ControlEnv, who: Operator): Promise<Response | null> {
+  const clone = new Request(request.url, { method: "POST", headers: request.headers, body: request.clone().body });
+  const data = record((await body(clone)).data);
+  const attrs = record(data.attributes ?? {});
+  if (attrs["is-configure"] === undefined || attrs["is-configure"] === false) return null;
+  if (attrs["is-configure"] !== true) throw new HttpError(422, "Invalid is-configure option");
+  if (env.CONFIGURE_ENABLED !== "true") throw new HttpError(422, "Configure runs are disabled");
+  if (data.type !== undefined && data.type !== "runs") throw new HttpError(422, "Invalid run type");
+
+  const relationships = record(data.relationships);
+  const workspace = record(record(relationships.workspace).data);
+  if (workspace.type !== "workspaces") throw new HttpError(422, "Invalid workspace relationship");
+  const workspaceID = string(workspace.id, workspaceIDPattern, "workspace ID");
+  who.authorize(workspaceID, "run:apply");
+
+  const planOptions = ["plan-only", "is-destroy", "refresh-only", "save-plan", "allow-empty-apply", "configure-after-apply", "auto-apply"];
+  if (planOptions.some(key => attrs[key] !== undefined && attrs[key] !== false) || attrs.refresh !== undefined ||
+      ["target-addrs", "replace-addrs", "variables"].some(key => attrs[key] !== undefined &&
+        (!Array.isArray(attrs[key]) || attrs[key].length !== 0))) {
+    throw new HttpError(422, "Plan and apply options are unavailable for configure runs");
+  }
+  const settings = await env.DB.prepare(
+    "SELECT h.pool,h.spec,h.deadline_seconds FROM workspace_configure_handoffs h JOIN workspaces w ON w.id=h.workspace_id" +
+    " WHERE h.workspace_id=? AND w.deleted_at IS NULL",
+  ).bind(workspaceID).first<ConfigureWorkspaceSettings>();
+  if (!settings) throw new HttpError(422, "Workspace configure settings are required");
+
+  const spec = record(JSON.parse(settings.spec));
+  const playbook = attrs.playbook === undefined || attrs.playbook === "" ? spec.playbook :
+    string(attrs.playbook, /^[^\x00-\x1f\x7f]{1,1024}$/, "playbook");
+  if (typeof playbook !== "string" || !playbook || playbook.startsWith("/") || playbook.split("/").includes("..") ||
+      (Array.isArray(spec.playbooks) && spec.playbooks.length > 0 && !spec.playbooks.includes(playbook))) {
+    throw new HttpError(422, "Playbook is unavailable for this workspace");
+  }
+  spec.playbook = playbook;
+  if (attrs.limit !== undefined && attrs.limit !== "") {
+    spec.limit = string(attrs.limit, /^[^\x00-\x1f\x7f]{1,1024}$/, "host limit");
+  }
+
+  const configuration = relationships["configuration-version"] === undefined ? null : record(relationships["configuration-version"]).data;
+  let versionID: string | null = null;
+  if (configuration !== null) {
+    const version = record(configuration);
+    if (version.type !== "configuration-versions") throw new HttpError(422, "Invalid configuration version relationship");
+    versionID = string(version.id, new RegExp("^cv-" + idSuffix + "$"), "configuration version");
+  }
+  return admitConfigureRun(env, workspaceID, who, versionID,
+    { pool: settings.pool, spec, "deadline-seconds": settings.deadline_seconds }, settings);
 }
 
 async function lookup(env: ControlEnv, id: string): Promise<ConfigureRun | null> {
@@ -148,7 +212,7 @@ async function retry(request: Request, env: ControlEnv, run: ConfigureRun, who: 
   const input = request.body ? await body(request) : {};
   const narrow = input["only-outstanding-hosts"] ?? false;
   if (typeof narrow !== "boolean") throw new HttpError(422, "Invalid retry scope");
-  const spec = JSON.parse(run.spec);
+  const spec = configureOperatorSpec(JSON.parse(run.spec));
   // Restrict retries to the previous resolved target identities.
   const { targets, outstanding } = await hostResults(env, run);
   const selected = narrow ? outstanding : targets;
@@ -216,7 +280,7 @@ export async function configureOperatorRoute(request: Request, env: ControlEnv, 
     const rawArtifact = path.length === 4 && ["artifacts", "configure-artifacts"].includes(path[2]) &&
       (path[3] === "events" || path[3] === "payloads");
     who.authorize(run.workspace_id, rawHostEvent || rawArtifact ? "state:read" : "run:read");
-    if (path.length === 2) return json(document(run));
+    if (path.length === 2) return json(document(run, path[0] === "runs" ? "runs" : "configure-runs"));
     if (path.length === 3 && path[2] === "configure") {
       return configureDetails(request, env, run.parent_run_id ?? run.id, run.status);
     }

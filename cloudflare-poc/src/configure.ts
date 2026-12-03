@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, json, requireBearer, now, body } from './http';
 import { readConfigureArchive } from "./configure-archive";
+import { configureOperatorSpec, latestInventoryBaseline, staticConfigureSpec, validInventorySnapshot } from "./configure-inventory-snapshot";
 
 export interface ConfigureEnv { DB: D1Database; ARTIFACTS: R2Bucket; BROKER?: Fetcher; CONFIGURE_POOL_TOKEN?: string; CONFIGURE_POOL_ID?: string }
 export interface ConfigureManifest { pool: string; archiveKey: string; spec: Record<string, unknown>; deadlineSeconds: number }
@@ -24,17 +25,19 @@ export function validateConfigureSpec(spec: Record<string, unknown>) {
  for (const key of ['configDirectory','playbook','limit','hardLimit']) if (typeof spec[key] !== 'string') throw new HttpError(422,'Invalid '+key);
  if (!Array.isArray(spec.inventoryPaths) || spec.inventoryPaths.some(x=>typeof x!=='string')) throw new HttpError(422,'Invalid inventoryPaths');
  for (const key of ['dynamicInventory','inventoryScripts']) if (typeof spec[key] !== 'boolean') throw new HttpError(422,'Invalid '+key);
+ if (spec.configureAllHosts !== undefined && typeof spec.configureAllHosts !== 'boolean') throw new HttpError(422,'Invalid configureAllHosts');
  if (!spec.declaredInventory || typeof spec.declaredInventory !== 'object') throw new HttpError(422,'Invalid declaredInventory');
 }
 export async function createConfigure(env: ConfigureEnv, workspaceId: string, actor: string, manifest: ConfigureManifest): Promise<string> {
- validateConfigureSpec(manifest.spec);
+ const spec=configureOperatorSpec(manifest.spec);
+ validateConfigureSpec(spec);
  if (!manifest.pool || !manifest.archiveKey || !Number.isSafeInteger(manifest.deadlineSeconds) || manifest.deadlineSeconds < 1 || manifest.deadlineSeconds > 86400) throw new HttpError(422,'Invalid configure manifest');
  const head = await env.ARTIFACTS.head(manifest.archiveKey);
  if (!head || head.size > 64*1024*1024) throw new HttpError(422,'Archive missing or too large');
  const archive = await env.ARTIFACTS.get(manifest.archiveKey);
- if (!archive || archive.size !== head.size || digest(await archive.arrayBuffer()) !== manifest.spec.archiveSha256) throw new HttpError(422,'Archive digest mismatch');
+ if (!archive || archive.size !== head.size || digest(await archive.arrayBuffer()) !== spec.archiveSha256) throw new HttpError(422,'Archive digest mismatch');
  const run = id('cfg-');
- try { await env.DB.prepare("INSERT INTO configure_runs(id,workspace_id,actor,pool,archive_key,spec,deadline_seconds,status,created_at) VALUES(?,?,?,?,?,?,?,'queued',unixepoch())").bind(run,workspaceId,actor,manifest.pool,manifest.archiveKey,JSON.stringify(manifest.spec),manifest.deadlineSeconds).run(); }
+ try { await env.DB.prepare("INSERT INTO configure_runs(id,workspace_id,actor,pool,archive_key,spec,deadline_seconds,status,created_at) VALUES(?,?,?,?,?,?,?,'queued',unixepoch())").bind(run,workspaceId,actor,manifest.pool,manifest.archiveKey,JSON.stringify(spec),manifest.deadlineSeconds).run(); }
  catch { throw new HttpError(409,'Workspace unavailable'); }
  return run;
 }
@@ -53,7 +56,7 @@ export async function retryConfigure(env: ConfigureEnv, workspaceId: string, sou
  const byName=new Map<string,any>((result?.hosts ?? []).map((h:any)=>[h.name,h]));
  const outstanding=targets.filter(t=>{ const h=byName.get(t.name); return !h || h.failures>0 || h.unreachable>0 || h.sawUnreachable; });
  if (!outstanding.length) throw new HttpError(409,'No outstanding targets');
- const spec=JSON.parse(source.spec); spec.retryTargets=outstanding;
+ const spec=configureOperatorSpec(JSON.parse(source.spec)); spec.retryTargets=outstanding;
  const run=id('cfg-');
  try {
   const inserted=await env.DB.prepare("INSERT INTO configure_runs(id,workspace_id,actor,pool,archive_key,spec,deadline_seconds,status,source_run,idempotency_key,created_at) SELECT ?,workspace_id,?,pool,archive_key,?,deadline_seconds,'queued',id,?,unixepoch() FROM configure_runs WHERE id=? AND workspace_id=? AND status IN ('failed','cancelled') RETURNING id").bind(run,actor,JSON.stringify(spec),idempotencyKey,sourceRunId,workspaceId).first();
@@ -95,7 +98,16 @@ export async function configureRunner(request: Request, env: ConfigureEnv, path:
   const row=await env.DB.prepare("INSERT INTO configure_attempts(id,run_id,fence,lease_hash,lease_expires,deadline_at,status,created_at) SELECT ?,r.id,w.fence,?, ?,?+r.deadline_seconds,'running',? FROM configure_runs r JOIN workspaces w ON w.id=r.workspace_id WHERE r.status='queued' AND r.pool=? AND w.lock_owner='configure:'||r.id ORDER BY r.created_at,r.id LIMIT 1 RETURNING *").bind(attempt,digest(token),t+60,t,t,env.CONFIGURE_POOL_ID).first<any>();
   if (!row) return new Response(null,{status:204});
   const run=await env.DB.prepare('SELECT * FROM configure_runs WHERE id=?').bind(row.run_id).first<any>();
-  return json({version:1,runId:run.id,attemptId:attempt,fence:row.fence,pool:run.pool,leaseToken:token,leaseExpiresAt:row.lease_expires,deadlineAt:row.deadline_at,spec:JSON.parse(run.spec)});
+  const spec = JSON.parse(run.spec);
+  // Previously queued specs could include unknown operator-supplied fields.
+  if (spec.derivedBaseline !== undefined) {
+   const parent = run.parent_run_id && spec.configureAllHosts !== true && staticConfigureSpec(spec) && await env.DB.prepare(
+    "SELECT 1 FROM managed_runs WHERE id=? AND json_array_length(targets_json)=0 AND json_array_length(replacements_json)=0",
+   ).bind(run.parent_run_id).first();
+   const verified = parent ? await latestInventoryBaseline(env.DB, run.workspace_id, spec) : undefined;
+   if (!verified || JSON.stringify(spec.derivedBaseline) !== JSON.stringify(verified)) delete spec.derivedBaseline;
+  }
+  return json({version:1,runId:run.id,attemptId:attempt,fence:row.fence,pool:run.pool,leaseToken:token,leaseExpiresAt:row.lease_expires,deadlineAt:row.deadline_at,spec});
  }
  if (path[3] !== 'attempts' || !path[4]) throw new HttpError(404,'Not found');
  const attempt=path[4], action=path[5];
@@ -162,6 +174,16 @@ export async function configureRunner(request: Request, env: ConfigureEnv, path:
   if (!Array.isArray(targets) || (result.outcome === "success" && !targetNames.size) ||
       result.hosts.some((host: { name: string }) => !targetNames.has(host.name))) {
    throw new HttpError(422,'Result hosts do not match targets');
+  }
+  const snapshot: unknown = result.inventorySnapshot;
+  if (snapshot !== undefined) {
+   const cleanHosts = new Set(result.hosts.filter((host: {
+    failures: number; unreachable: number; ignored: number; sawUnreachable: boolean;
+   }) => !host.failures && !host.unreachable && !host.ignored && !host.sawUnreachable).map((host: { name: string }) => host.name));
+   if (result.outcome !== "success" || !staticConfigureSpec(JSON.parse(row.spec)) || !validInventorySnapshot(snapshot) ||
+       [...targetNames].some(name => typeof name !== "string" || !cleanHosts.has(name) || !Object.hasOwn(snapshot.hosts, name))) {
+    throw new HttpError(422, "Invalid inventory snapshot");
+   }
   }
   const done=await env.DB.prepare(`UPDATE configure_attempts SET status='completed',result=? WHERE id IN (SELECT a.id FROM configure_attempts a JOIN configure_runs r ON r.id=a.run_id JOIN workspaces w ON w.id=r.workspace_id WHERE ${active} AND a.targets IS NOT NULL AND (SELECT count(*) FROM configure_artifacts WHERE attempt_id=a.id)=3) RETURNING run_id`).bind(JSON.stringify(result),...args).first();
   if(!done) throw new HttpError(409,'Missing receipts or fenced'); return new Response(null,{status:204});

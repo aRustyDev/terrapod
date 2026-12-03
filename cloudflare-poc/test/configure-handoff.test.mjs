@@ -41,6 +41,9 @@ test("upstream apply transfers its fence and archive to configure, and configure
     } },
     bindings: { ADMIN_TOKEN: admin, GRANT_SIGNING_KEY: "a".repeat(64), UPSTREAM_RUNNER_ENABLED: "true",
       CONFIGURE_ENABLED: "true", CONFIGURE_POOL_ID: pool, CONFIGURE_POOL_TOKEN: poolToken },
+  }, {
+    name: "configure-disabled", modules: [{ type: "ESModule", path: "disabled.mjs", contents: bundle.outputFiles[0].text }],
+    compatibilityDate: "2026-11-18", compatibilityFlags: ["nodejs_compat"], bindings: { ADMIN_TOKEN: admin },
   }] }));
   try {
     const origin = (await worker.ready).origin, db = await worker.getD1Database("DB"), artifacts = await worker.getR2Bucket("ARTIFACTS");
@@ -60,7 +63,7 @@ test("upstream apply transfers its fence and archive to configure, and configure
     };
     const workspace = id => first("SELECT lock_owner,fence,latest_version,state_diverged FROM workspaces WHERE id=?", id);
 
-    async function seed(name, mode, override = null) {
+    async function seed(name, mode, override = null, options = {}) {
       const ws = "ws-" + randomUUID(), cv = "cv-" + randomUUID(), run = "run-" + randomUUID(), nonce = randomUUID();
       const token = "runlease." + randomUUID() + randomUUID(), archive = "original archive for " + name;
       const transfer = mode === "committed" ? "upload-" + randomUUID() : null;
@@ -69,15 +72,25 @@ test("upstream apply transfers its fence and archive to configure, and configure
       await sql("INSERT INTO configuration_versions (id,workspace_id,actor,source,status,auto_queue_runs,speculative,grant_expires,object_key,size,created_at,encryption_transfer_id)" +
         " VALUES (?,?,'writer','tfe-api','uploaded',1,0,unixepoch()+300,?,?,unixepoch(),?)", cv, ws, cv, archive.length, transfer);
       if (transfer) await sql("INSERT INTO configuration_transfers (id,configuration_id,staging_key,wrapped_key,expires_at) VALUES (?,?,?,'wrapped-fixture',unixepoch()+60)", transfer, cv, "stage/" + cv);
-      await expect(await call("/api/v1/workspaces/" + ws + "/configure-after-apply", "PUT", admin, { spec }), 204);
+      const declaration = { ...spec, ...options.settings };
+      await expect(await call("/api/v1/workspaces/" + ws + "/configure-after-apply", "PUT", admin, { spec: declaration }), 204);
+      for (const history of options.history ?? []) {
+        const prior = "cfg-" + randomUUID();
+        await sql("INSERT INTO configure_runs (id,workspace_id,actor,pool,archive_key,spec,deadline_seconds,status,created_at)" +
+          " VALUES (?,?,'actor',?,?,?,1200,'queued',1)", prior, ws, pool, cv, JSON.stringify(spec));
+        await sql("INSERT INTO configure_attempts (id,run_id,fence,lease_hash,lease_expires,deadline_at,status,created_at)" +
+          " VALUES (?,?,?,?,unixepoch()+300,unixepoch()+300,'running',1)", prior + "-attempt", prior, (await workspace(ws)).fence, randomUUID());
+        await sql("UPDATE configure_attempts SET status='completed',result=? WHERE run_id=?", JSON.stringify(history), prior);
+      }
       const state = mode === "divergent" || mode === "noop" ? null : "sv-" + randomUUID();
       const insertState = (actor, fence, leaseHash, leaseNonce) => sql("INSERT INTO state_versions" +
         " (id,workspace_id,actor,fence,serial,lineage,md5,sha256,grant_expires,created_at,runner_lease_hash,runner_lease_nonce)" +
         " VALUES (?,?,?,?,1,'fixture','fixture',?,unixepoch()+300,unixepoch(),?,?)", state, ws, actor, fence, digest(name), leaseHash, leaseNonce);
       const commit = () => sql("UPDATE state_versions SET committed_at=unixepoch() WHERE id=?", state);
       if (mode === "unchanged") { await insertState("initial", 0, null, null); await commit(); }
-      await sql("INSERT INTO managed_runs (id,workspace_id,actor,status,created_at,updated_at,configuration_version_id,has_changes,base_version,configure_after_apply)" +
-        " VALUES (?,?,'actor','queued',unixepoch(),unixepoch(),?,1,?,?)", run, ws, cv, mode === "unchanged" ? state : null, override);
+      await sql("INSERT INTO managed_runs (id,workspace_id,actor,status,created_at,updated_at,configuration_version_id,has_changes,base_version,configure_after_apply,targets_json,replacements_json)" +
+        " VALUES (?,?,'actor','queued',unixepoch(),unixepoch(),?,1,?,?,?,?)", run, ws, cv, mode === "unchanged" ? state : null, override,
+        JSON.stringify(options.targets ?? []), JSON.stringify(options.replacements ?? []));
       await sql("UPDATE managed_runs SET status=?,lease_nonce=?,lease_hash=?,lease_expires=unixepoch()+300,lease_owner='engine' WHERE id=?",
         mode === "noop" ? "planning" : "applying", nonce, digest(token), run);
       const { fence } = await workspace(ws);
@@ -197,10 +210,105 @@ test("upstream apply transfers its fence and archive to configure, and configure
       assert.equal(Boolean(child), shouldConfigure);
     }
 
+    const baseline = { configDigest: "a".repeat(64), groupsDigest: "b".repeat(64), hosts: { one: "c".repeat(64) } };
+    const latest = { ...baseline, configDigest: "d".repeat(64) };
+    const success = snapshot => ({ outcome: "success", inventorySnapshot: snapshot });
+    const forged = { ...baseline, configDigest: "e".repeat(64) };
+    const recent = [success(baseline), success(latest)];
+    const changedInventory = { all: { hosts: { one: { ansible_host: "changed.example" }, two: {} } } };
+    for (const [name, options, expected] of [
+      ["narrowing-latest", { history: recent, settings: { derivedBaseline: forged, declaredInventory: changedInventory } }, latest],
+      ["narrowing-playbook-changed", { history: recent, settings: { playbook: "another-existing.yml",
+        declaredInventory: changedInventory } }, undefined],
+      ["narrowing-credentials-changed", { history: recent, settings: { credentialVersions: { machine: "next" } } }, undefined],
+      ["narrowing-after-fail", { history: [...recent, { outcome: "failure" }] }, undefined],
+      ["narrowing-full", { history: recent, settings: { configureAllHosts: true } }, undefined],
+      ["narrowing-dynamic", { history: recent, settings: { dynamicInventory: true } }, undefined],
+      ["narrowing-scripts", { history: recent, settings: { inventoryScripts: true } }, undefined],
+      ["narrowing-targeted", { history: recent, targets: ["terraform_data.one"] }, undefined],
+      ["narrowing-replacement", { history: recent, replacements: ["terraform_data.one"] }, undefined],
+      ["narrowing-invalid", { history: [...recent, success({ ...latest, hosts: { one: "malformed" } })] }, undefined],
+      ["narrowing-other-workspace", { settings: { derivedBaseline: forged, retryTargets: [] } }, undefined],
+    ]) {
+      const seeded = await seed(name, "committed", null, options);
+      await expect(await call("/api/v1/runs/" + seeded.run + "/apply-result", "POST", seeded.token), 200);
+      const configured = await first("SELECT id,spec FROM configure_runs WHERE parent_run_id=?", seeded.run);
+      assert.deepEqual(JSON.parse(configured.spec).derivedBaseline, expected, name);
+      assert.equal(JSON.parse(configured.spec).retryTargets, undefined, name);
+      if (["narrowing-latest", "narrowing-targeted", "narrowing-playbook-changed"].includes(name)) {
+        const persisted = JSON.parse(configured.spec);
+        if (!expected) persisted.derivedBaseline = latest;
+        await sql("UPDATE configure_runs SET spec=?,created_at=-1 WHERE id=?", JSON.stringify(persisted), configured.id);
+        const dispatched = await (await expect(await call("/api/v1/configure-runner/claim", "POST", poolToken), 200)).json();
+        assert.equal(dispatched.runId, configured.id);
+        assert.deepEqual(dispatched.spec.derivedBaseline, expected, name);
+      }
+    }
+
     const skip = await seed("explicit-skip", "committed", 0);
     await expect(await call("/api/v1/runs/" + skip.run + "/apply-result", "POST", skip.token), 200);
     assert.equal(await first("SELECT id FROM configure_runs WHERE parent_run_id=?", skip.run), null);
     assert.equal((await workspace(skip.ws)).lock_owner, null);
+
+    const nativeSettings = { ...spec, playbooks: ["site.yml", "override.yml"], limit: "default", hardLimit: "canary" };
+    const nativePath = "/api/v1/runs";
+    const nativeRequest = (attributes, cvID, bearer = admin, path = nativePath) => call(path, "POST", bearer, {
+      data: { type: "runs", attributes: { "is-configure": true, ...attributes }, relationships: {
+        workspace: { data: { id: skip.ws, type: "workspaces" } },
+        ...(cvID ? { "configuration-version": { data: { id: cvID, type: "configuration-versions" } } } : {}),
+      } },
+    });
+    const disabled = await worker.getWorker("configure-disabled");
+    for (const path of [nativePath, "/api/tfe/v2/runs"]) {
+      await expect(await disabled.fetch("https://control-disabled" + path, {
+        method: "POST", headers: { authorization: "Bearer " + admin }, body: JSON.stringify({
+          data: { type: "runs", attributes: { "is-configure": true }, relationships: {
+            workspace: { data: { id: skip.ws, type: "workspaces" } },
+            "configuration-version": { data: { id: skip.cv, type: "configuration-versions" } },
+          } },
+        }),
+      }), 422);
+    }
+    const nativeSettingsPath = "/api/v1/workspaces/" + skip.ws + "/configure-after-apply";
+    await expect(await call(nativeSettingsPath, "DELETE"), 204);
+    await expect(await nativeRequest({}, skip.cv), 422);
+    await expect(await call(nativeSettingsPath, "PUT", admin, { spec: nativeSettings }), 204);
+    await expect(await nativeRequest({ "plan-only": true }, skip.cv), 422);
+    await expect(await nativeRequest({ "target-addrs": ["terraform_data.one"] }, skip.cv), 422);
+    await expect(await nativeRequest({ playbook: "unapproved.yml" }, skip.cv), 422);
+    await expect(await nativeRequest({}, cv), 422);
+    await expect(await nativeRequest({}, skip.cv, admin, "/api/tfe/v2/runs"), 422);
+    const applyActor = "usr-" + randomUUID(), applyToken = "cli." + randomBytes(32).toString("base64url");
+    await sql("INSERT INTO identity_principals VALUES (?,'fixture',?,NULL)", applyActor, applyActor);
+    await sql("INSERT INTO identity_tokens VALUES (?,?,unixepoch()+300,NULL)", digest(applyToken), applyActor);
+    await sql("INSERT INTO identity_grants VALUES (?,?,'run:plan')", applyActor, skip.ws);
+    await expect(await nativeRequest({}, skip.cv, applyToken), 403);
+    await sql("INSERT INTO identity_grants VALUES (?,?,'run:apply')", applyActor, skip.ws);
+
+    const explicit = await (await expect(await nativeRequest({ playbook: "override.yml", limit: "one" }, skip.cv, applyToken), 201)).json();
+    assert.equal(explicit.data.type, "runs");
+    assert.equal(explicit.data.attributes["is-configure"], true);
+    assert.equal((await (await call(nativePath + "/" + explicit.data.id)).json()).data.type, "runs");
+    const pinned = await first("SELECT archive_configuration_id,parent_run_id,spec FROM configure_runs WHERE id=?", explicit.data.id);
+    assert.equal(pinned.archive_configuration_id, skip.cv);
+    assert.equal(pinned.parent_run_id, null);
+    assert.equal(JSON.parse(pinned.spec).playbook, "override.yml");
+    assert.equal(JSON.parse(pinned.spec).limit, "one");
+    assert.equal(JSON.parse(pinned.spec).hardLimit, "canary");
+    await expect(await call(nativePath + "/" + explicit.data.id + "/actions/cancel", "POST"), 204);
+
+    const latestCV = "cv-" + randomUUID(), speculativeCV = "cv-" + randomUUID();
+    for (const [version, speculative, timestamp] of [[latestCV, 0, 100], [speculativeCV, 1, 200]]) {
+      await artifacts.put(version, "new archive");
+      await sql("INSERT INTO configuration_versions (id,workspace_id,actor,source,status,auto_queue_runs,speculative,grant_expires,object_key,size,created_at,uploaded_at)" +
+        " VALUES (?,?,'writer','tfe-api','uploaded',1,?,unixepoch()+300,?,11,?,?)", version, skip.ws, speculative, version, timestamp, timestamp);
+    }
+    await expect(await nativeRequest({}, speculativeCV), 422);
+    const inferred = await (await expect(await nativeRequest({}, undefined, applyToken, "/api/terrapod/v1/runs"), 201)).json();
+    const inferredRow = await first("SELECT archive_configuration_id,spec FROM configure_runs WHERE id=?", inferred.data.id);
+    assert.equal(inferredRow.archive_configuration_id, latestCV);
+    assert.equal(JSON.parse(inferredRow.spec).playbook, "site.yml");
+    assert.equal(JSON.parse(inferredRow.spec).limit, "default");
 
     const noop = await seed("no-changes", "noop");
     const plan = "/api/v1/runs/" + noop.run;

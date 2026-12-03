@@ -89,6 +89,7 @@ export async function runByID(env: RunEnv, id: string): Promise<Run> {
 
 export async function admitRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string): Promise<Response> {
   const input = await body(request);
+  if (input["is-configure"] === true) throw new HttpError(422, "Use the native run API for configure runs");
   const config = string(input.configuration, /^[\s\S]{1,50000}$/, "configuration");
   const secret = input["apply-secret"] === undefined ? null :
     string(input["apply-secret"], /^sec-[a-f0-9-]{36}$/, "apply secret version");
@@ -117,6 +118,12 @@ export async function admitRun(request: Request, env: RunEnv, workspaceID: strin
 export async function admitConfiguredRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string): Promise<Response> {
   const data = record((await body(request)).data);
   const attrs = record(data.attributes ?? {});
+  if (attrs["is-configure"] !== undefined && attrs["is-configure"] !== false) {
+    throw new HttpError(422, "Use the native run API for configure runs");
+  }
+  if ([attrs.playbook, attrs.limit].some(value => value !== undefined && value !== "")) {
+    throw new HttpError(422, "Playbook and limit are only available for configure runs");
+  }
   const relationships = record(data.relationships);
   const cv = record(record(relationships["configuration-version"]).data);
   const versionID = string(cv.id, /^cv-[a-f0-9-]{36}$/, "configuration version");
