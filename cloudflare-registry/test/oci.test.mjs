@@ -9,7 +9,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
 const root = resolve(import.meta.dirname, '..');
 const dir = await mkdtemp(join(tmpdir(), 'oci-test-'));
-await writeFile(join(dir, 'entry.ts'), `import { ociRoutes } from ${JSON.stringify(join(root, 'src/oci.ts'))};\nexport default {fetch: async (r, e) => await ociRoutes(r, e) || new Response('not found', {status:404})};`);
+await writeFile(join(dir, 'entry.ts'), `import { ociRoutes } from ${JSON.stringify(join(root, 'src/oci.ts'))}; import { objectRoute } from ${JSON.stringify(join(root, 'src/core.ts'))};\nexport default {fetch: async (r, e) => await ociRoutes(r, e) || await objectRoute(r, e) || new Response('not found', {status:404})};`);
 await build({entryPoints:[join(dir,'entry.ts')],outfile:join(dir,'worker.js'),bundle:true,format:'esm',platform:'neutral',external:['node:*']});
 const tokenHash = createHash('sha256').update('secret').digest('hex');
 const otherHash = createHash('sha256').update('other').digest('hex');
@@ -74,4 +74,43 @@ test('competing appends cannot both advance the same offset', async () => {
   const results = await Promise.all([call(loc,'PATCH','a',{'content-range':'0-0'}),call(loc,'PATCH','b',{'content-range':'0-0'})]);
   assert.deepEqual(results.map(r => r.status).sort(),[202,416]);
   const status = await call(loc); assert.equal(status.headers.get('range'),'0-0');
+});
+
+
+test('sealed restart resumes and serves a 256 MiB verified blob', {timeout: 240000}, async () => {
+  let upstreamCalls = 0;
+  const persistence = join(dir, 'restart-state');
+  const source = await readFile(join(dir, 'worker.js'), 'utf8');
+  const opts = { modules:[{type:'ESModule',path:'restart.mjs',contents:source}], compatibilityDate:'2026-11-25', compatibilityFlags:['nodejs_compat'], resourcePersistencePath:persistence, d1Databases:{DB:'restart-db'}, r2Buckets:{ARTIFACTS:'restart-artifacts',STAGING:'restart-staging'}, bindings:{AUTH_TOKENS:JSON.stringify({[tokenHash]:{id:'tester',role:'write'}}),GRANT_KEY:'a'.repeat(64),CACHE_ONLY:'true',UPSTREAMS:'https://fixtures.example'}, outboundService: () => { upstreamCalls++; return new Response('denied', {status:503}); } };
+  const startWorker = () => new Miniflare(convertV4MiniflareOptions(opts));
+  let worker = startWorker();
+  const send = (path, method='GET', body, headers={}) => worker.dispatchFetch('https://registry.test'+path,{method,body,redirect:'manual',headers:{authorization:'Bearer secret',...headers}});
+  try {
+    const database = await worker.getD1Database('DB');
+    for (const statement of migration.split(';').map(s => s.trim()).filter(Boolean)) await database.prepare(statement).run();
+    const start = await send('/v2/sealed/image/blobs/uploads/','POST'); assert.equal(start.status,202);
+    const loc = start.headers.get('location');
+    const chunk = Buffer.alloc(8 * 1024 * 1024, 0x5a);
+    const hash = createHash('sha256');
+    for (let i=0; i<32; i++) {
+      if (i === 16) {
+        await worker.dispose(); worker = startWorker();
+        const status = await send(loc); assert.equal(status.status,204); assert.equal(status.headers.get('range'),`0-${i*chunk.length-1}`);
+      }
+      hash.update(chunk);
+      const part = await send(loc,'PATCH',chunk,{'content-range':`${i*chunk.length}-${(i+1)*chunk.length-1}`});
+      assert.equal(part.status,202,await part.text());
+    }
+    const expected = `sha256:${hash.digest('hex')}`;
+    const completed = await send(`${loc}?digest=${expected}`,'PUT'); assert.equal(completed.status,201,await completed.text());
+    await worker.dispose(); worker = startWorker();
+    const receipt = await send(`${loc}?digest=${expected}`,'PUT'); assert.equal(receipt.status,201);
+    const head = await send(`/v2/sealed/image/blobs/${expected}`,'HEAD'); assert.equal(head.status,200); assert.equal(head.headers.get('content-length'),String(256*1024*1024));
+    const redirect = await send(`/v2/sealed/image/blobs/${expected}`); assert.equal(redirect.status,307);
+    const downloaded = await worker.dispatchFetch(redirect.headers.get('location')); assert.equal(downloaded.status,200);
+    const verify = createHash('sha256'); let size=0;
+    for await (const bytes of downloaded.body) { verify.update(bytes); size += bytes.length; }
+    assert.equal(size,256*1024*1024); assert.equal(`sha256:${verify.digest('hex')}`,expected);
+    assert.equal(upstreamCalls,0);
+  } finally { await worker.dispose(); }
 });
