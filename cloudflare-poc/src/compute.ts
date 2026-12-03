@@ -145,6 +145,10 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
 // The workers.dev fixture terminates TLS at the Worker and uses the private
 // Container HTTP port for short, signed uploads.
 export class FixtureGateway extends DurableObject<ComputeEnv> {
+  status(): { running: boolean } {
+    return { running: Boolean(this.ctx.container?.running) };
+  }
+
   async fetch(request: Request): Promise<Response> {
     const container = this.ctx.container;
     if (!container) return new Response(null, { status: 503 });
@@ -263,7 +267,8 @@ export default {
       return env.GATEWAY.getByName("public-gateway").fetch(request);
     }
     if (pathname === "/gateway/status" && request.method === "GET") {
-      return Response.json(await env.GATEWAY.getByName("public-gateway").status());
+      const gateway = env.FIXTURE_GATEWAY?.getByName("fixture-gateway") ?? env.GATEWAY.getByName("public-gateway");
+      return Response.json(await gateway.status());
     }
     const stop = /^\/run\/(run-[a-f0-9-]{36})\/(plan|apply)\/stop$/.exec(pathname);
     if (stop && request.method === "POST") {
