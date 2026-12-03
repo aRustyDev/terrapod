@@ -1,3 +1,4 @@
+import { configureRoutes } from "./configure-runs";
 import { resolveSecretDelivery } from "./secret-delivery";
 import { createHmac } from "node:crypto";
 import { AwsClient } from "aws4fetch";
@@ -28,6 +29,10 @@ export interface StateEvent {
 
 export interface ControlEnv {
   MAINTENANCE_MODE?: string;
+  ANSIBLE_CONFIGURE_ENABLED?: string;
+  CONFIGURE_RUNNER_TOKEN?: string;
+  CONFIGURE_LISTENER_TOKEN?: string;
+  CONFIGURE_PRIVATE_LEASE_SECONDS?: string;
   COMPUTE?: Fetcher;
   OPERATOR_GATEWAY?: Fetcher;
   WORKSPACE_LISTS: DurableObjectNamespace<import("./index").WorkspaceLists>;
@@ -768,6 +773,7 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
 export async function handle(request: Request, env: ControlEnv): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/$/, "") : url.pathname;
+  if (env.ANSIBLE_CONFIGURE_ENABLED === "true" && (pathname.startsWith("/internal/configure/") || /^\/api\/v1\/(?:workspaces\/[^/]+\/configure-runs|configure-runs\/)/.test(pathname))) return configureRoutes(request, env, pathname);
   if (pathname === "/healthz" && request.method === "GET") return new Response("ok\n");
   // This endpoint is bound only in a qualification deployment. A
   // fresh nonce and a separate key let the fixture verify both the selected

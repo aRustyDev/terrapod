@@ -1,3 +1,4 @@
+import { reconcileConfigure } from "./configure-runs";
 import { DurableObject } from "cloudflare:workers";
 import { handle, sweepExpiredTransfers, type ControlEnv, type StateEvent, type Workspace } from "./control";
 import { HttpError, json, now } from "./http";
@@ -129,6 +130,10 @@ export default {
     try {
       const result = await handle(request, env);
       const pathname = new URL(request.url).pathname;
+      if (env.ANSIBLE_CONFIGURE_ENABLED === "true" && result.status === 201 && request.method === "POST" &&
+          /^\/api\/v1\/workspaces\/[^/]+\/configure-runs$/.test(pathname)) {
+        ctx.waitUntil(reconcileConfigure(env).catch(() => console.error(JSON.stringify({ event: "configure.dispatch_failed" }))));
+      }
       if (result.ok && request.method === "POST" && pathname.includes("/commit/") &&
           pathname.startsWith("/internal/transfers/")) {
         ctx.waitUntil(relay(env).catch(() => console.error(JSON.stringify({ event: "outbox.relay_failed" }))));
@@ -158,6 +163,7 @@ export default {
   },
   async scheduled(_controller, env) {
     if (env.MAINTENANCE_MODE === "true") return;
+    await reconcileConfigure(env);
     await autoConfirmRuns(env);
     await expireDeletedWorkspaceStates(env);
     await Promise.all([expireRuns(env), relay(env), sweepExpiredTransfers(env), reapDeletedStates(env), reapConfigurationTransfers(env), reapUpstreamArtifactUploads(env), reapUpstreamArtifactTransfers(env), dispatchRuns(env), reapExpiredOperatorReservations(env), reapListenerRenewalReceipts(env),
