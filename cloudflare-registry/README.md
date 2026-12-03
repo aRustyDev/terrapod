@@ -10,7 +10,7 @@ Run `npm ci`, `npm run typecheck`, `npm run build -- --mode development`, and `n
 
 Use a dedicated `terrapod-registry-<random-hex>` Worker and D1 database, two private buckets with the same prefix, and fresh fixture credentials. Apply the SQL under `migrations/` by explicit D1 ID. Set `TP_REGISTRY_FIXTURE` and `TP_REGISTRY_D1_ID` for a production-mode deployment. Use the merged commit as the version tag and supply the fixture-only `AUTH_TOKENS` and `GRANT_KEY` through the Cloudflare secret interface.
 
-The default is sealed. For warming, set `TP_REGISTRY_CACHE_ONLY=false` and supply a comma-separated list of HTTPS origins in `TP_REGISTRY_UPSTREAMS`. The internal transport validates the destination and does not follow redirects. For sealed qualification, deploy with `TP_REGISTRY_BLOCK_UPSTREAM=true` and omit the cache-only override. Query `registry_upstream_attempts` before and after new-client hit and miss checks. Keep the fixture private to the test principals and keep operational receipts out of the public repo.
+The default is sealed. For warming, set `TP_REGISTRY_CACHE_ONLY=false` and supply a comma-separated list of HTTPS origins in `TP_REGISTRY_UPSTREAMS`. Put OCI mirror origins on both that list and the OCI-specific `TP_REGISTRY_OCI_UPSTREAMS` list. The internal transport validates the destination and does not follow redirects. For sealed qualification, deploy with `TP_REGISTRY_BLOCK_UPSTREAM=true` and omit the cache-only override. Query `registry_upstream_attempts` before and after new-client hit and miss checks. Keep the fixture private to the test principals and keep operational receipts out of the public repo.
 
 ## Integrated control plane review
 
