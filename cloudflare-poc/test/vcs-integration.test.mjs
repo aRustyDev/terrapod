@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {test} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import {gunzipSync} from 'node:zlib';
 import {build} from 'esbuild';
 import {convertV4MiniflareOptions,Miniflare} from 'miniflare';
@@ -12,10 +13,30 @@ const admin=randomBytes(32).toString('hex');
 const fixtureKey=randomBytes(32).toString('hex');
 const secret='fixture-webhook-secret';
 const sha='1'.repeat(40);
+const movedSha='2'.repeat(40);
 const runnerToken=randomBytes(32).toString('hex');
 for (const provider of ['github','gitlab']) test(`fixture ${provider} workflow fences apply after source changes`,async()=>{
  const bundle=await build({entryPoints:['src/index.ts'],bundle:true,format:'esm',platform:'node',target:'es2024',write:false,external:['cloudflare:workers']});
- const fixture=await build({entryPoints:['src/vcs-fixture-worker.ts'],bundle:true,format:'esm',platform:'node',target:'es2024',write:false});
+ const movingHead = provider === 'gitlab';
+ const fixtureInput = movingHead ? {
+   stdin: {
+     resolveDir: process.cwd(),
+     contents: `
+       import fixture from "./src/vcs-fixture-worker.ts";
+       let head = "${sha}";
+       export default { async fetch(request) {
+         const url = new URL(request.url);
+         const ref = url.pathname.split("/repository/commits/")[1];
+         if (ref) return Response.json({id: ref === "main" ? head : ref});
+         if (url.pathname.endsWith("/merge_requests")) return Response.json([]);
+         const response = await fixture.fetch(request);
+         if (url.pathname.endsWith("/repository/archive.tar.gz")) head = "${movedSha}";
+         return response;
+       } };
+     `,
+   },
+ } : {entryPoints:['src/vcs-fixture-worker.ts']};
+ const fixture = await build({...fixtureInput,bundle:true,format:'esm',platform:'node',target:'es2024',write:false});
  const worker=new Miniflare(convertV4MiniflareOptions({workers:[{
   name:'control',modules:[{type:'ESModule',path:'control.mjs',contents:bundle.outputFiles[0].text}],compatibilityDate:'2026-11-18',compatibilityFlags:['nodejs_compat'],
   d1Databases:{DB:'control'},r2Buckets:{STATE:'state',STAGING:'staging',ARTIFACTS:'artifacts',SECRET_DOCS:'secrets'},
@@ -46,11 +67,19 @@ for (const provider of ['github','gitlab']) test(`fixture ${provider} workflow f
   assert.equal((await call(path,'POST',payload,provider==='github'?{'x-github-event':'push','x-hub-signature-256':'sha256='+ '0'.repeat(64)}:{'x-gitlab-event':'Push Hook','x-gitlab-token':'bad'})).status,401);
   assert.equal((await event()).status,200); assert.equal((await event()).status,200);
   const polls=await Promise.all(Array.from({length:5},()=>call('/api/v1/vcs-poll','POST'))); for(const p of polls) assert.equal(p.status,200,await p.text());
-  const runs=await db.prepare("SELECT * FROM managed_runs WHERE workspace_id=? AND actor='vcs-poller'").bind(workspace).all(); assert.equal(runs.results.length,1);
+  const selectRuns = db.prepare("SELECT * FROM managed_runs WHERE workspace_id=? AND actor='vcs-poller'").bind(workspace);
+  if (movingHead) {
+    for (let attempt=0; attempt<5 && !(await selectRuns.first()); attempt++) {
+      await event();
+      await delay(100);
+    }
+  }
+  const runs=await selectRuns.all(); assert.equal(runs.results.length,1);
   const run=runs.results[0]; assert.equal(run.plan_only,0); assert.equal(run.runner_policy,'either');
   const cv=await db.prepare('SELECT * FROM configuration_versions WHERE id=?').bind(run.configuration_version_id).first(); assert.equal(cv.status,'uploaded');
   const artifact=await (await worker.getR2Bucket('ARTIFACTS')).get(cv.object_key); assert.ok(artifact); const tar=gunzipSync(Buffer.from(await artifact.arrayBuffer())); assert.match(tar.toString(),/terraform_data/);
-  const shown=await call('/api/tfe/v2/runs/'+run.id); assert.equal(shown.status,200,await shown.clone().text()); const resource=(await shown.json()).data; assert.equal(resource.id,run.id); assert.equal(resource.attributes['vcs-commit-sha'],sha);
+  const shown=await call('/api/tfe/v2/runs/'+run.id); assert.equal(shown.status,200,await shown.clone().text()); const resource=(await shown.json()).data; assert.equal(resource.id,run.id); assert.equal(resource.attributes['vcs-commit-sha'],movingHead ? movedSha : sha);
+  assert.equal((await db.prepare("SELECT count(*) n FROM configuration_versions WHERE workspace_id=?").bind(workspace).first()).n,1);
   await event(); const again=await call('/api/v1/vcs-poll','POST'); assert.equal(again.status,200); assert.equal((await db.prepare("SELECT count(*) n FROM managed_runs WHERE workspace_id=? AND actor='vcs-poller'").bind(workspace).first()).n,1);
   const claim=await call('/internal/runner/claim','POST',undefined,{authorization:'Bearer '+runnerToken,'x-terrapod-run':run.id,'x-terrapod-phase':'plan'});
   assert.equal(claim.status,200,await claim.clone().text()); const lease=await claim.json();
