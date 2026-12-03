@@ -1,4 +1,6 @@
 import { isFixtureTransfer } from "./fixture-transfers";
+import { scheduleDrift } from "./drift";
+import { pollVcs, publishVcsStatuses, resolveVcsConfiguration, vcsEnabled } from "./vcs";
 import { DurableObject } from "cloudflare:workers";
 import { handle, sweepExpiredTransfers, type ControlEnv, type StateEvent, type Workspace } from "./control";
 import { HttpError, json, now } from "./http";
@@ -133,6 +135,10 @@ export default {
       }
       const result = await handle(request, env);
       const pathname = new URL(request.url).pathname;
+      if (result.ok && request.method === "POST" && /^\/api\/(?:v1|terrapod\/v1)\/(?:vcs-poll|vcs-events\/(?:github|gitlab))$/.test(pathname)) {
+        ctx.waitUntil(pollVcs(env).then(() => Promise.all([dispatchRuns(env),publishVcsStatuses(env)]))
+          .catch(() => console.error(JSON.stringify({event:"vcs.reconcile_failed"}))));
+      }
       if (result.ok && request.method === "POST" && pathname.includes("/commit/") &&
           pathname.startsWith("/internal/transfers/")) {
         ctx.waitUntil(relay(env).catch(() => console.error(JSON.stringify({ event: "outbox.relay_failed" }))));
@@ -163,6 +169,11 @@ export default {
   async scheduled(_controller, env) {
     if (env.MAINTENANCE_MODE === "true") return;
     await autoConfirmRuns(env);
+    if (vcsEnabled(env)) {
+      await pollVcs(env);
+      await scheduleDrift(env, (_, id) => resolveVcsConfiguration(env, id));
+      await publishVcsStatuses(env);
+    }
     await expireDeletedWorkspaceStates(env);
     await Promise.all([expireRuns(env), relay(env), sweepExpiredTransfers(env), reapDeletedStates(env), reapConfigurationTransfers(env), reapUpstreamArtifactUploads(env), reapUpstreamArtifactTransfers(env), dispatchRuns(env), reapExpiredOperatorReservations(env), reapListenerRenewalReceipts(env),
       env.DB.prepare("DELETE FROM listener_nonces WHERE expires_at < unixepoch()").run()]);
