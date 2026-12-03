@@ -162,6 +162,32 @@ async function stateFingerprints(path) {
   return { raw: bytesDigest.digest("hex"), content: contentDigest.digest("hex") };
 }
 
+// New secret documents carry only explicitly supported provider environment variables.
+const providerEnvironmentKeys = new Set(["CLOUDFLARE_API_TOKEN"]);
+
+async function resolveSecrets(path, lease, log) {
+  const response = await request(path + "secrets", lease.token);
+  if (response.status === 204) return {};
+  await expected(response, 200, "Resolve " + lease.phase + " secrets");
+  const delivery = response.headers.get("x-terrapod-secret-delivery");
+  const legacy = lease.phase === "apply" && (delivery === null || delivery === "legacy-apply");
+  if (!legacy && delivery !== lease.phase + "-env") throw new Error("Invalid secret delivery for run phase");
+  const document = await response.json();
+  if (!document || typeof document !== "object" || Array.isArray(document)) throw new Error("Invalid secret document");
+  const variables = {};
+  for (const [key, value] of Object.entries(document)) {
+    if (legacy) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Invalid OpenTofu secret variable name");
+      variables["TF_VAR_" + key] = typeof value === "string" ? value : JSON.stringify(value);
+    } else {
+      if (!providerEnvironmentKeys.has(key) || typeof value !== "string") throw new Error("Invalid provider environment secret");
+      variables[key] = value;
+    }
+    log.protect(variables[legacy ? "TF_VAR_" + key : key]);
+  }
+  return variables;
+}
+
 async function perform(lease, directory, log) {
   const path = "/internal/runner/runs/" + lease.id + "/";
   const configDownload = join(directory, "configuration-download");
@@ -182,7 +208,8 @@ async function perform(lease, directory, log) {
     if (lease.refresh === false) args.push("-refresh=false");
     for (const target of lease.targets ?? []) args.push("-target=" + target);
     for (const replacement of lease.replacements ?? []) args.push("-replace=" + replacement);
-    const exitCode = await execute(directory, args, lease, {}, log);
+    const variables = await resolveSecrets(path, lease, log);
+    const exitCode = await execute(directory, args, lease, variables, log);
     await publishLog(path, lease.token, log);
     const plan = await readFile(planFile);
     const response = await request(path + "plan", lease.token, {
@@ -196,16 +223,7 @@ async function perform(lease, directory, log) {
   await writeArtifact(await request(path + "plan", lease.token), planFile);
   const plan = await readFile(planFile);
   if (createHash("sha256").update(plan).digest("hex") !== lease.planDigest) throw new Error("Approved plan digest differs");
-  const secrets = await request(path + "secrets", lease.token);
-  const variables = {};
-  if (secrets.status !== 204) {
-    await expected(secrets, 200, "Resolve apply secrets");
-    for (const [key, value] of Object.entries(await secrets.json())) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error("Invalid OpenTofu secret variable name");
-      variables["TF_VAR_" + key] = typeof value === "string" ? value : JSON.stringify(value);
-      log.protect(variables["TF_VAR_" + key]);
-    }
-  }
+  const variables = await resolveSecrets(path, lease, log);
   await execute(directory, ["apply", "-no-color", "-input=false", "approved.tfplan"], lease, variables, log);
   // Preserve resulting state even if the optional log upload fails.
   await publishLog(path, lease.token, log).catch(() => console.error("Run log upload failed"));
