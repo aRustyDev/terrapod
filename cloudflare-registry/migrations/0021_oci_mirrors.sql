@@ -1,0 +1,1 @@
+CREATE TABLE IF NOT EXISTS oci_mirrors (repository TEXT PRIMARY KEY, origin TEXT NOT NULL);

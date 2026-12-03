@@ -1,4 +1,4 @@
-import { principal, stageBody, downloadURL, type RegistryEnv } from './core';
+import { principal, stageBody, downloadURL, sealed, upstreamFetch, type RegistryEnv } from './core';
 
 const API = { 'Docker-Distribution-API-Version': 'registry/2.0' };
 const component = '[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*';
@@ -125,6 +125,72 @@ async function finish(request: Request, env: RegistryEnv, name: string, row: Row
   }
 }
 
+// Select only an operator-configured HTTPS origin matching the repository host.
+function mirrorOrigin(env: RegistryEnv, name: string): URL | null {
+  const parts = name.split('/');
+  if (parts.length < 2 || (!parts[0].includes('.') && parts[0] !== 'localhost')) return null;
+  for (const configured of (env.UPSTREAMS || '').split(',')) {
+    try {
+      const origin = new URL(configured.trim());
+      if (origin.protocol === 'https:' && origin.origin === configured.trim() && !origin.username && !origin.password && origin.host === parts[0]) return origin;
+    } catch { /* Ignore malformed operator configuration. */ }
+  }
+  return null;
+}
+
+// Publish the manifest and all verified required blobs in one D1 transaction.
+async function mirrorManifest(env: RegistryEnv, name: string, digest: string): Promise<void> {
+  if (sealed(env)) return;
+  const origin = mirrorOrigin(env, name);
+  if (!origin) return;
+  const upstreamRepo = name.split('/').slice(1).join('/');
+  const candidates: { key: string; digest: string; size: number }[] = [];
+  let committed = false;
+  try {
+    const upstream = (suffix: string) => new URL(`/v2/${upstreamRepo}/${suffix}`, origin);
+    const manifestResponse = await upstreamFetch(env, upstream(`manifests/${digest}`), { headers: { Accept: 'application/vnd.oci.image.manifest.v1+json' } });
+    if (manifestResponse.status === 404) return;
+    if (manifestResponse.status !== 200 || (manifestResponse.headers.get('content-type') || '').split(';', 1)[0].trim() !== 'application/vnd.oci.image.manifest.v1+json') fail(400, 'UNSUPPORTED', 'upstream image manifest unavailable or unsupported');
+    const manifestKey = `oci/mirrors/${crypto.randomUUID()}`;
+    const staged = await stageBody(manifestResponse.body, env.ARTIFACTS, manifestKey, { maxBytes: MAX_MANIFEST, expectedSha256: digest.slice(7) });
+    candidates.push({ key: manifestKey, digest, size: staged.size });
+    const object = await env.ARTIFACTS.get(manifestKey); if (!object) throw new Error('mirror manifest missing');
+    let doc: any; try { doc = JSON.parse(await object.text()); } catch { fail(400, 'MANIFEST_INVALID', 'upstream manifest is not JSON'); }
+    if (!doc || Array.isArray(doc) || doc.schemaVersion !== 2 || (doc.mediaType !== undefined && doc.mediaType !== 'application/vnd.oci.image.manifest.v1+json') || !doc.config || !Array.isArray(doc.layers) || doc.layers.length > 127) fail(400, 'MANIFEST_INVALID', 'upstream manifest is invalid');
+    let total = 0;
+    for (const descriptor of [doc.config, ...doc.layers]) {
+      if (!descriptor || typeof descriptor !== 'object' || !digestRE.test(descriptor.digest || '') || !Number.isSafeInteger(descriptor.size) || descriptor.size < 0 || descriptor.size > 512 * 1024 * 1024 || typeof descriptor.mediaType !== 'string' || !descriptor.mediaType) fail(400, 'MANIFEST_INVALID', 'invalid upstream descriptor');
+      total += descriptor.size;
+      if (total > 1024 * 1024 * 1024) fail(400, 'MANIFEST_INVALID', 'upstream image exceeds mirror limit');
+      const existing = candidates.find(c => c.digest === descriptor.digest);
+      if (existing) { if (existing.size !== descriptor.size) fail(400, 'MANIFEST_INVALID', 'conflicting upstream descriptor sizes'); continue; }
+      const fetched = await upstreamFetch(env, upstream(`blobs/${descriptor.digest}`));
+      if (fetched.status !== 200) fail(400, 'UNSUPPORTED', 'upstream blob unavailable or unsupported');
+      const key = `oci/mirrors/${crypto.randomUUID()}`;
+      const blob = await stageBody(fetched.body, env.ARTIFACTS, key, { maxBytes: descriptor.size, expectedSha256: descriptor.digest.slice(7) });
+      candidates.push({ key, digest: descriptor.digest, size: blob.size });
+      if (blob.size !== descriptor.size) fail(400, 'MANIFEST_INVALID', 'upstream descriptor size mismatch');
+    }
+    const prior = await first(env, 'SELECT r.name, m.repository AS mirror FROM oci_repositories r LEFT JOIN oci_mirrors m ON m.repository=r.name WHERE r.name=?', name);
+    if (prior && !prior.mirror) fail(404, 'NAME_UNKNOWN', 'repository name not known to registry');
+    const statements = [
+      env.DB.prepare("INSERT INTO oci_repositories(name,owner) VALUES(?,'@oci-mirror') ON CONFLICT(name) DO NOTHING").bind(name),
+      env.DB.prepare("INSERT INTO oci_mirrors(repository,origin) SELECT name,? FROM oci_repositories WHERE name=? AND owner='@oci-mirror' ON CONFLICT(repository) DO NOTHING").bind(origin.origin,name),
+      ...candidates.slice(1).map(c => env.DB.prepare("INSERT INTO oci_blobs(repository,digest,object_key,size) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,c.digest,c.key,c.size,name,origin.origin)),
+      env.DB.prepare("INSERT INTO oci_manifests(repository,digest,object_key,size,media_type,subject,artifact_type,annotations) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,digest,manifestKey,staged.size,'application/vnd.oci.image.manifest.v1+json',typeof doc.subject?.digest === 'string' ? doc.subject.digest : null,typeof doc.artifactType === 'string' ? doc.artifactType : null,doc.annotations && typeof doc.annotations === 'object' ? JSON.stringify(doc.annotations) : null,name,origin.origin),
+    ];
+    const result = await env.DB.batch(statements);
+    committed = true;
+    for (let i = 1; i < candidates.length; i++) if (!changes(result[i + 1])) await env.ARTIFACTS.delete(candidates[i].key).catch(() => {});
+    if (!changes(result[result.length - 1])) await env.ARTIFACTS.delete(manifestKey).catch(() => {});
+  } catch (e) {
+    if (e instanceof OCIError) throw e;
+    fail(400, 'UNSUPPORTED', 'upstream image could not be verified or fetched');
+  } finally {
+    if (!committed) await Promise.allSettled(candidates.map(c => env.ARTIFACTS.delete(c.key)));
+  }
+}
+
 export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Response | null> {
   const url = new URL(request.url); const path = url.pathname;
   if (path !== '/v2/' && !path.startsWith('/v2/')) return null;
@@ -148,7 +214,17 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
       await env.DB.prepare('INSERT INTO oci_repositories(name,owner) VALUES(?,?) ON CONFLICT(name) DO NOTHING').bind(name, actor.id).run();
       repository = await first(env, 'SELECT * FROM oci_repositories WHERE name=?', name);
     }
-    if (repository && actor.role !== 'admin' && repository.owner !== actor.id) fail(404, 'NAME_UNKNOWN', 'repository name not known to registry');
+    let mirror = repository ? await first(env, 'SELECT * FROM oci_mirrors WHERE repository=?', name) : null;
+    if (repository && !mirror && actor.role !== 'admin' && repository.owner !== actor.id) fail(404, 'NAME_UNKNOWN', 'repository name not known to registry');
+    if (mirror && write) fail(404, 'NAME_UNKNOWN', 'repository name not known to registry');
+    if ((!repository || mirror) && (method === 'GET' || method === 'HEAD') && action.startsWith('manifests/')) {
+      const ref = action.slice(10);
+      if (digestRE.test(ref) && (!repository || !(await first(env, 'SELECT digest FROM oci_manifests WHERE repository=? AND digest=?', name, ref)))) {
+        await mirrorManifest(env, name, ref);
+        repository = await first(env, 'SELECT * FROM oci_repositories WHERE name=?', name);
+        mirror = repository ? await first(env, 'SELECT * FROM oci_mirrors WHERE repository=?', name) : null;
+      }
+    }
     if (!repository && !action.startsWith('referrers/')) fail(404, 'NAME_UNKNOWN', 'repository name not known to registry');
     if (method === 'POST' && action === 'blobs/uploads/') {
       const mount = url.searchParams.get('mount'); const from = url.searchParams.get('from');
