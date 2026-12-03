@@ -24,11 +24,11 @@ export async function installFence(db, node, writable) {
     throw new Error("Unexpected recovery database");
   }
   await db.batch([
-    db.prepare("CREATE TABLE recovery_gate (node TEXT PRIMARY KEY, epoch INTEGER NOT NULL, writable INTEGER NOT NULL)"),
-    prepare(db, "INSERT INTO recovery_gate VALUES (?,1,?)", node, +writable),
+    db.prepare("CREATE TABLE recovery_gate (id INTEGER PRIMARY KEY CHECK(id=1), node TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL, writable INTEGER NOT NULL CHECK(writable IN (0,1)))"),
+    prepare(db, "INSERT INTO recovery_gate VALUES (1,?,1,?)", node, +writable),
     ...application.flatMap(table => verbs.map(verb => db.prepare(
       "CREATE TRIGGER " + triggerName(table, verb) + " BEFORE " + verb + " ON " + table +
-      " WHEN NOT EXISTS (SELECT 1 FROM recovery_gate WHERE writable=1) " +
+      " WHEN NOT EXISTS (SELECT 1 FROM recovery_gate WHERE id=1 AND writable=1) " +
       "BEGIN SELECT RAISE(ABORT,'Recovery writer is fenced'); END"))),
   ]);
 }
@@ -61,7 +61,7 @@ export async function initializeAuthority(db, node) {
 
 // The target is sealed and fenced during independent verification. Trusted fixture
 // operators own the only D1 handles with permission to alter these tables.
-export async function promote({ authority, source, target, sourceNode, targetNode, operation, verify }) {
+export async function promote({ authority, source, target, sourceNode, targetNode, operation, sequence, verify }) {
   for (const value of [sourceNode, targetNode, operation]) check(value);
   if (sourceNode === targetNode) throw new Error("Recovery nodes must be distinct");
   const sourceGate = await assertFenced(source, sourceNode);
@@ -75,6 +75,10 @@ export async function promote({ authority, source, target, sourceNode, targetNod
     if (gate?.epoch === current.epoch && gate.writable === 1) return current.epoch;
   }
   await assertFenced(target, targetNode);
+  const checkpoint = await target.prepare("SELECT sequence,sealed FROM recovery_follower WHERE id=1").first();
+  if (!checkpoint || checkpoint.sealed !== 1 || checkpoint.sequence !== sequence) {
+    throw new Error("Follower is not sealed at the selected checkpoint");
+  }
   await verify();
   const winner = resumed ? current : await prepare(authority,
     "UPDATE recovery_writer SET node=?,epoch=epoch+1,operation=? " +

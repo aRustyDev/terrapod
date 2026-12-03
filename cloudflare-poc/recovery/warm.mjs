@@ -20,11 +20,16 @@ export async function installJournal(db) {
   const transfer = "(SELECT " + jsonRow(transferFields, "t") + " FROM transfers t WHERE t.id=NEW.upload_id)";
   await db.batch([
     "CREATE TABLE recovery_journal (sequence INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL)",
+    "CREATE TRIGGER recovery_ordinary_state_only BEFORE UPDATE OF committed_at ON state_versions " +
+      "WHEN OLD.committed_at IS NULL AND NEW.committed_at IS NOT NULL AND " +
+      "(NEW.operator_kind IS NOT NULL OR NEW.recovery_reason IS NOT NULL OR NEW.actor LIKE 'run:%' OR NEW.identity_token_hash IS NOT NULL) " +
+      "BEGIN SELECT RAISE(ABORT,'Warm fixture only supports ordinary local state commits'); END",
     trigger("state_commit", "AFTER UPDATE OF committed_at ON state_versions WHEN OLD.committed_at IS NULL AND NEW.committed_at IS NOT NULL",
-      "commit", "json_object('state'," + jsonRow(stateFields, "NEW") + ",'transfer'," + transfer + ")"),
+      "commit", "json_object('state'," + jsonRow(stateFields, "NEW") + ",'transfer',json(" + transfer + "))"),
     trigger("state_tombstone", "AFTER UPDATE OF deleted_at ON state_versions WHEN OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL",
       "tombstone", jsonRow(["id", "deleted_at", "deleted_by"], "NEW")),
-    trigger("workspace_lock", "AFTER UPDATE OF lock_owner, fence, lock_id, lock_reason ON workspaces", "lock", jsonRow(lockFields, "NEW")),
+    trigger("workspace_lock", "AFTER UPDATE OF lock_owner, fence, lock_id, lock_reason ON workspaces WHEN " +
+      lockFields.slice(1).map(field => "OLD." + field + " IS NOT NEW." + field).join(" OR "), "lock", jsonRow(lockFields, "NEW")),
     trigger("token_create", "AFTER INSERT ON workspace_tokens", "token", jsonRow(tokenFields, "NEW")),
     trigger("token_revoke", "AFTER DELETE ON workspace_tokens", "revoke", jsonRow(tokenFields, "OLD")),
   ].map(sql => db.prepare(sql)));
