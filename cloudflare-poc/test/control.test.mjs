@@ -1127,7 +1127,7 @@ test("managed default, unauthorized access, modified grants, and mismatched stat
   assert.equal((await request(api + "/workspaces/" + target + "/current-state-version")).status, 404);
 });
 
-async function exerciseStockClient(binary, name) {
+async function exerciseStockClient(binary, name, qualifyOutput = false) {
   const id = await newWorkspace(name, "local");
   const token = await workspaceToken(id);
   const dir = join(sandbox, name);
@@ -1148,6 +1148,7 @@ async function exerciseStockClient(binary, name) {
     "  }",
     "}",
     'resource "terraform_data" "example" { input = "from-stock-tofu" }',
+    'output "probe" { value = "contract" }',
   ].join("\n"));
   const opts = {
     cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" },
@@ -1156,7 +1157,18 @@ async function exerciseStockClient(binary, name) {
   await run(binary, ["init", "-no-color", "-input=false"], opts);
   await run(binary, ["apply", "-no-color", "-auto-approve", "-input=false"], opts);
   const state = await run(binary, ["state", "pull"], opts);
-  assert.equal(JSON.parse(state.stdout).resources[0].instances[0].attributes.input.value, "from-stock-tofu");
+  const document = JSON.parse(state.stdout);
+  assert.equal(document.resources[0].instances[0].attributes.input.value, "from-stock-tofu");
+  assert.match((await run(binary, ["state", "list"], opts)).stdout, /terraform_data\.example/);
+  document.serial++;
+  document.outputs.cli_contract = { value: "pushed", type: "string" };
+  const pushed = join(dir, "pushed.tfstate");
+  await writeFile(pushed, JSON.stringify(document));
+  await run(binary, ["state", "push", pushed], opts);
+  assert.equal(JSON.parse((await run(binary, ["state", "pull"], opts)).stdout).outputs.cli_contract.value, "pushed");
+  if (qualifyOutput) {
+    assert.equal(JSON.parse((await run(binary, ["output", "-json"], opts)).stdout).probe.value, "contract");
+  }
 }
 
 test("stock OpenTofu local execution publishes real state through the gateway", {
@@ -1165,10 +1177,8 @@ test("stock OpenTofu local execution publishes real state through the gateway", 
   await exerciseStockClient(process.env.TP_TOFU_BIN, "stock-tofu");
 });
 
-test("stock OpenTofu remote plan and apply run through the controller", {
-  skip: !process.env.TP_TOFU_BIN, timeout: 120_000,
-}, async () => {
-  const name = "stock-remote-tofu";
+async function exerciseStockRemote(binary, engine) {
+  const name = "stock-remote-" + engine;
   const workspace = await newWorkspace(name);
   const directory = join(sandbox, name);
   await import("node:fs/promises").then(fs => fs.mkdir(directory));
@@ -1185,7 +1195,7 @@ test("stock OpenTofu remote plan and apply run through the controller", {
     'resource "terraform_data" "example" { input = "remote-stock-tofu" }',
   ].join("\n"));
   const opts = { cwd: directory, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" }, timeout: 90_000 };
-  await run(process.env.TP_TOFU_BIN, ["init", "-no-color", "-input=false"], opts);
+  await run(binary, ["init", "-no-color", "-input=false"], opts);
   let stopped = false;
   let workerError;
   const pump = (async () => {
@@ -1195,15 +1205,15 @@ test("stock OpenTofu remote plan and apply run through the controller", {
       if (ready) {
         try {
           await run(process.execPath, [new URL("../runner/once.mjs", import.meta.url).pathname.replaceAll("%20", " ")], {
-            env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" }, timeout: 60_000,
+            env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true", TP_TOFU_BIN: binary }, timeout: 60_000,
           });
         } catch (error) { workerError = error; stopped = true; }
       } else await delay(100);
     }
   })();
   try {
-    await run(process.env.TP_TOFU_BIN, ["plan", "-no-color", "-input=false"], opts);
-    await run(process.env.TP_TOFU_BIN, ["apply", "-no-color", "-auto-approve", "-input=false"], opts);
+    await run(binary, ["plan", "-no-color", "-input=false"], opts);
+    await run(binary, ["apply", "-no-color", "-auto-approve", "-input=false"], opts);
     if (workerError) throw workerError;
     const latest = await current(workspace);
     const response = await fetch(latest.attributes["hosted-state-download-url"]);
@@ -1211,7 +1221,7 @@ test("stock OpenTofu remote plan and apply run through the controller", {
     const source = await readFile(join(directory, "main.tf"), "utf8");
     await writeFile(join(directory, "main.tf"), source.replace("remote-stock-tofu", "remote-stock-tofu-approved"));
     const interactive = await new Promise((resolve, reject) => {
-      const child = spawn(process.env.TP_TOFU_BIN, ["apply", "-no-color", "-input=true"], {
+      const child = spawn(binary, ["apply", "-no-color", "-input=true"], {
         cwd: directory, env: opts.env, stdio: ["pipe", "pipe", "pipe"], timeout: 90_000,
       });
       let stdout = ""; let stderr = "";
@@ -1227,8 +1237,8 @@ test("stock OpenTofu remote plan and apply run through the controller", {
     assert.equal((await approvedState.json()).resources[0].instances[0].attributes.input.value, "remote-stock-tofu-approved");
     const afterApproval = await readFile(join(directory, "main.tf"), "utf8");
     await writeFile(join(directory, "main.tf"), afterApproval.replace("remote-stock-tofu-approved", "remote-stock-tofu-saved"));
-    await run(process.env.TP_TOFU_BIN, ["plan", "-no-color", "-input=false", "-out=saved.tfplan"], opts);
-    await run(process.env.TP_TOFU_BIN, ["apply", "-no-color", "-input=false", "saved.tfplan"], opts);
+    await run(binary, ["plan", "-no-color", "-input=false", "-out=saved.tfplan"], opts);
+    await run(binary, ["apply", "-no-color", "-input=false", "saved.tfplan"], opts);
     const saved = await current(workspace);
     const savedState = await fetch(saved.attributes["hosted-state-download-url"]);
     assert.equal((await savedState.json()).resources[0].instances[0].attributes.input.value, "remote-stock-tofu-saved");
@@ -1236,13 +1246,27 @@ test("stock OpenTofu remote plan and apply run through the controller", {
     stopped = true;
     await pump;
   }
-});
+}
+
+for (const [engine, binary] of [["OpenTofu", process.env.TP_TOFU_BIN], ["Terraform", process.env.TP_TERRAFORM_BIN]]) {
+  test(`stock ${engine} remote plan and apply run through the controller`, {
+    skip: !binary, timeout: 120_000,
+  }, async () => exerciseStockRemote(binary, engine.toLowerCase()));
+}
 
 test("stock Terraform local execution publishes real state through the gateway", {
   skip: !process.env.TP_TERRAFORM_BIN, timeout: 90_000,
 }, async () => {
   await exerciseStockClient(process.env.TP_TERRAFORM_BIN, "stock-terraform");
 });
+
+// Opt in to the currently unsupported state-version outputs contract. This is
+// a real assertion so qualification fails until the endpoint is implemented.
+for (const [engine, binary] of [["OpenTofu", process.env.TP_TOFU_BIN], ["Terraform", process.env.TP_TERRAFORM_BIN]]) {
+  test(`stock ${engine} state-version output qualification`, {
+    skip: !binary || process.env.TP_QUALIFY_OUTPUT !== "1", timeout: 90_000,
+  }, async () => exerciseStockClient(binary, "qualify-output-" + engine.toLowerCase(), true));
+}
 
 test("fixed-host manual gateway streams exactly 256 MiB through encrypted staging", {
   skip: process.env.TP_LARGE_STATE !== "1", timeout: 180_000,
