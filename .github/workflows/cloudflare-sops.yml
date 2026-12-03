@@ -1,0 +1,53 @@
+name: Cloudflare SOPS
+
+on:
+  pull_request:
+    branches: [codex/sops-integration]
+  push:
+    branches: [codex/sops-integration, 'codex/sops-pr-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  delivery:
+    name: SOPS delivery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: cloudflare-poc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.0'
+          cache: npm
+          cache-dependency-path: cloudflare-poc/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: cloudflare-poc/**/go.mod
+      - name: Install fixture dependencies
+        run: |
+          npm ci
+          mkdir -p "$RUNNER_TEMP/terrapod-tools"
+          tools="$RUNNER_TEMP/terrapod-tools"
+          curl -fsSL https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 -o "$tools/sops"
+          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  $tools/sops" | sha256sum -c -
+          cd "$tools"
+          tofu_url=https://github.com/opentofu/opentofu/releases/download/v1.12.4
+          curl -fsSL "$tofu_url/tofu_1.12.4_linux_amd64.zip" -O
+          echo "f5d2ae8a0efcddd3722546b3e0f2f2f0648ce5e5a3e411176041adcb7dccc1e8  tofu_1.12.4_linux_amd64.zip" | sha256sum -c -
+          unzip -q tofu_1.12.4_linux_amd64.zip tofu
+          chmod 0755 sops tofu
+          echo "TP_SOPS_BIN=$tools/sops" >> "$GITHUB_ENV"
+          echo "TP_TOFU_BIN=$tools/tofu" >> "$GITHUB_ENV"
+      - name: Verify managed delivery
+        run: |
+          npm run typecheck
+          node --test test/control.test.mjs runner/*.test.mjs
+          if compgen -G "test/*secret*.test.mjs" > /dev/null; then
+            node --test test/*secret*.test.mjs
+          fi

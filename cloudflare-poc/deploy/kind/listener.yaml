@@ -1,0 +1,93 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: terrapod-phase1
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: terrapod-listener
+  namespace: terrapod-phase1
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: terrapod-listener
+  namespace: terrapod-phase1
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: terrapod-listener
+  namespace: terrapod-phase1
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: terrapod-listener
+subjects:
+  - kind: ServiceAccount
+    name: terrapod-listener
+    namespace: terrapod-phase1
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: terrapod-listener
+  namespace: terrapod-phase1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: terrapod-phase1-listener
+  template:
+    metadata:
+      labels:
+        app: terrapod-phase1-listener
+    spec:
+      serviceAccountName: terrapod-listener
+      containers:
+        - name: listener
+          image: terrapod-phase1-listener:beta7
+          imagePullPolicy: Never
+          env:
+            - name: TERRAPOD_SERVER_URL
+              value: https://terrapod-scale.example.test
+            - name: TERRAPOD_JOIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: phase1-listener-join
+                  key: token
+            - name: TERRAPOD_LISTENER_NAMESPACE
+              value: terrapod-phase1
+            - name: TERRAPOD_RUNNER_NAMESPACE
+              value: terrapod-phase1
+            - name: TERRAPOD_CREDENTIALS_SECRET_NAME
+              value: phase1-listener-credentials
+            - name: TERRAPOD_IMAGE__REPOSITORY
+              value: terrapod-phase1-runner
+            - name: TERRAPOD_IMAGE__TAG
+              value: "1.12.4"
+            - name: TERRAPOD_HEARTBEAT_INTERVAL
+              value: "8"
+            - name: TERRAPOD_POLL_INTERVAL
+              value: "2"
+            - name: TERRAPOD_SSE_RETRY_INTERVAL
+              value: "1"
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8081
+            periodSeconds: 2
