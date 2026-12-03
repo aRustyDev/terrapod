@@ -52,13 +52,22 @@ async function append(request: Request, env: RegistryEnv, name: string, row: Row
     const m = /^(?:bytes\s+)?(\d+)-(\d+)$/.exec(raw)!;
     if (Number(m[2]) - Number(m[1]) + 1 !== staged.size) { await env.STAGING.delete(key); fail(416, 'BLOB_UPLOAD_INVALID', 'content range length does not match body'); }
   }
+  let results;
   try {
-    const results = await env.DB.batch([
+    results = await env.DB.batch([
       env.DB.prepare("INSERT INTO oci_chunks (upload_id, offset, size, object_key) SELECT id, offset, ?, ? FROM oci_uploads WHERE id = ? AND repository = ? AND offset = ? AND state = 'open'").bind(staged.size, key, row.id, name, row.offset),
       env.DB.prepare("UPDATE oci_uploads SET offset = offset + ? WHERE id = ? AND repository = ? AND offset = ? AND state = 'open' AND EXISTS (SELECT 1 FROM oci_chunks WHERE upload_id = ? AND offset = ? AND object_key = ?)").bind(staged.size, row.id, name, row.offset, row.id, row.offset, key),
     ]);
-    if (!changes(results[0]) || !changes(results[1])) fail(416, 'BLOB_UPLOAD_INVALID', 'upload offset changed');
-  } catch (e) { await env.STAGING.delete(key); if (e instanceof OCIError) throw e; fail(416, 'BLOB_UPLOAD_INVALID', 'upload offset changed'); }
+  } catch {
+    const committed = await first(env, 'SELECT object_key FROM oci_chunks WHERE upload_id=? AND offset=?', row.id, row.offset).catch(() => null);
+    if (committed?.object_key === key) return row.offset + staged.size;
+    if (committed) await env.STAGING.delete(key);
+    fail(503, 'BLOB_UPLOAD_INVALID', 'upload offset could not be confirmed');
+  }
+  if (!changes(results[0]) || !changes(results[1])) {
+    await env.STAGING.delete(key);
+    fail(416, 'BLOB_UPLOAD_INVALID', 'upload offset changed');
+  }
   return row.offset + staged.size;
 }
 function chunkStream(env: RegistryEnv, chunks: Row[]): ReadableStream<Uint8Array> {
@@ -106,20 +115,31 @@ async function finish(request: Request, env: RegistryEnv, name: string, row: Row
   const lock = await env.DB.prepare("UPDATE oci_uploads SET state = 'finalizing', lease = ?, leased_at = ? WHERE id = ? AND repository = ? AND offset = ? AND state = 'open'").bind(lease, now, row.id, name, offset).run();
   if (!changes(lock)) fail(409, 'BLOB_UPLOAD_INVALID', 'upload is being finalized');
   const key = `oci/blobs/${crypto.randomUUID()}`;
+  let publishing = false;
   try {
     const chunks = await all(env, 'SELECT * FROM oci_chunks WHERE upload_id = ? ORDER BY offset', row.id);
     const stored = await stageBody(chunkStream(env, chunks), env.ARTIFACTS, key, { maxBytes: Number.MAX_SAFE_INTEGER });
     if (stored.size !== offset || `sha256:${stored.sha256}` !== digest) fail(400, 'DIGEST_INVALID', 'uploaded content does not match the provided digest');
+    publishing = true;
     const result = await env.DB.batch([
       env.DB.prepare("INSERT INTO oci_blobs(repository,digest,object_key,size) SELECT repository,?,?,? FROM oci_uploads WHERE id=? AND repository=? AND state='finalizing' AND lease=? ON CONFLICT(repository,digest) DO NOTHING").bind(digest, key, stored.size, row.id, name, lease),
       env.DB.prepare("UPDATE oci_uploads SET state='complete', digest=?, blob_key=(SELECT object_key FROM oci_blobs WHERE repository=? AND digest=?), size=? WHERE id=? AND repository=? AND state='finalizing' AND lease=?").bind(digest, name, digest, stored.size, row.id, name, lease),
     ]);
     if (!changes(result[1])) fail(409, 'BLOB_UPLOAD_INVALID', 'upload finalization lease expired');
-    if (!changes(result[0])) await env.ARTIFACTS.delete(key);
+    if (!changes(result[0])) await env.ARTIFACTS.delete(key).catch(() => {});
     await cleanupChunks(env, row.id).catch(() => {});
     return response(201, { Location: `/v2/${name}/blobs/${digest}`, 'Docker-Content-Digest': digest });
   } catch (e) {
-    await env.ARTIFACTS.delete(key);
+    if (publishing) {
+      const current = await first(env, 'SELECT state, digest, blob_key FROM oci_uploads WHERE id=? AND repository=?', row.id, name).catch(() => null);
+      if (current?.state === 'complete' && current.digest === digest) {
+        if (current.blob_key !== key) await env.ARTIFACTS.delete(key).catch(() => {});
+        await cleanupChunks(env, row.id).catch(() => {});
+        return response(201, { Location: `/v2/${name}/blobs/${digest}`, 'Docker-Content-Digest': digest });
+      }
+    } else {
+      await env.ARTIFACTS.delete(key);
+    }
     await env.DB.prepare("UPDATE oci_uploads SET state='open', lease=NULL, leased_at=NULL WHERE id=? AND repository=? AND state='finalizing' AND lease=?").bind(row.id, name, lease).run();
     throw e;
   }
@@ -281,6 +301,7 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
         if (!request.body) fail(400, 'MANIFEST_INVALID', 'manifest is empty');
         const key = `oci/manifests/${crypto.randomUUID()}`;
         const staged = await stageBody(request.body, env.ARTIFACTS, key, { maxBytes: MAX_MANIFEST });
+        let publishing = false;
         try {
           const obj = await env.ARTIFACTS.get(key); if (!obj) throw new Error('manifest object missing');
           let doc: any; try { doc = JSON.parse(await obj.text()); } catch { fail(400, 'MANIFEST_INVALID', 'manifest is not valid JSON'); }
@@ -303,10 +324,11 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
           }
           const statements = [env.DB.prepare('INSERT INTO oci_manifests(repository,digest,object_key,size,media_type,subject,artifact_type,annotations) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(repository,digest) DO NOTHING').bind(name,digest,key,staged.size,media,doc.subject?.digest || null,doc.artifactType || null,doc.annotations ? JSON.stringify(doc.annotations) : null)];
           if (!ref.includes(':')) statements.push(env.DB.prepare('INSERT INTO oci_tags(repository,tag,digest) VALUES(?,?,?) ON CONFLICT(repository,tag) DO UPDATE SET digest=excluded.digest').bind(name,ref,digest));
+          publishing = true;
           const results = await env.DB.batch(statements);
-          if (!changes(results[0])) await env.ARTIFACTS.delete(key);
+          if (!changes(results[0])) await env.ARTIFACTS.delete(key).catch(() => {});
           return response(201, { Location: `/v2/${name}/manifests/${digest}`, 'Docker-Content-Digest': digest, ...(typeof doc.subject?.digest === 'string' ? { 'OCI-Subject': doc.subject.digest } : {}) });
-        } catch (e) { await env.ARTIFACTS.delete(key); throw e; }
+        } catch (e) { if (!publishing) await env.ARTIFACTS.delete(key); throw e; }
       }
       const manifest = await first(env, 'SELECT m.* FROM oci_manifests m WHERE m.repository=? AND m.digest=COALESCE((SELECT digest FROM oci_tags WHERE repository=? AND tag=?),?)', name,name,ref,ref);
       if (!manifest) fail(404, 'MANIFEST_UNKNOWN', 'manifest unknown to registry');
