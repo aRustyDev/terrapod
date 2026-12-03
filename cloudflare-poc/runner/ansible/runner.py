@@ -232,7 +232,8 @@ def execute(c):
             config_hash = None
             if static and spec.get("retryTargets") is None:
                 try:
-                    config_hash = config_digest(config)
+                    # Roles or task imports can refer to siblings of config.
+                    config_hash = config_digest(root)
                 except (OSError, ValueError):
                     pass  # Unprovable configuration: execute wide, omit receipt.
 
