@@ -1,8 +1,11 @@
 import { HttpError, objectRoute, sealed, type RegistryEnv } from "./core";
 import { moduleRoutes } from "./modules";
+import { galaxyRoutes } from "./galaxy";
+import { packageRoutes } from "./packages";
+export { RegistryUpstream } from "./upstream";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       const pathname = new URL(request.url).pathname;
       if (pathname === "/healthz" && request.method === "GET") {
@@ -16,6 +19,11 @@ export default {
       if (object) return object;
       const module = await moduleRoutes(request, env);
       if (module) return module;
+      const entrypoints = ctx.exports as unknown as { RegistryUpstream?: Fetcher };
+      const upstream = env.UPSTREAM ?? (env.UPSTREAMS ? entrypoints.RegistryUpstream : undefined);
+      const packageEnv = upstream ? { ...env, UPSTREAM: upstream } : env;
+      const packageResult = await packageRoutes(request, packageEnv) ?? await galaxyRoutes(request, packageEnv);
+      if (packageResult) return packageResult;
       throw new HttpError(404, "Route not found");
     } catch (error) {
       if (error instanceof HttpError) {

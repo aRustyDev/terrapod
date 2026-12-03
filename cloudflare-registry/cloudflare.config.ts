@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => {
     name: prefix,
     entrypoint: "./src/index.ts",
     compatibilityDate: local ? "2026-11-25" : "2026-12-03",
-    compatibilityFlags: ["nodejs_compat"],
+    compatibilityFlags: ["nodejs_compat", "enable_ctx_exports"],
     workersDev: true,
     previewUrls: false,
     observability: { enabled: true, redactQueryString: true, traces: { enabled: true } },
@@ -25,6 +25,8 @@ export default defineConfig(({ mode }) => {
       AUTH_TOKENS: bindings.secret(),
       GRANT_KEY: bindings.secret(),
       CACHE_ONLY: bindings.text(process.env.TP_REGISTRY_CACHE_ONLY === "false" ? "false" : "true"),
+      UPSTREAMS: bindings.text(process.env.TP_REGISTRY_UPSTREAMS ?? ""),
+      BLOCK_UPSTREAM: bindings.text(process.env.TP_REGISTRY_BLOCK_UPSTREAM === "true" ? "true" : "false"),
     },
   } };
 });

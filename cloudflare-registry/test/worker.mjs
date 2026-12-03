@@ -25,6 +25,7 @@ export async function workerFixture(options = {}) {
   const script = await build({
     entryPoints: [fileURLToPath(new URL(options.entry ?? "src/index.ts", project))],
     bundle: true, format: "esm", target: "es2024", platform: "node", write: false,
+    external: ["cloudflare:workers"],
   });
   const authTokens = Object.fromEntries(Object.entries(credentials).map(([role, token]) =>
     [createHash("sha256").update(token).digest("hex"), fixturePrincipals[role]]));
@@ -32,7 +33,7 @@ export async function workerFixture(options = {}) {
     host: "127.0.0.1",
     modules: [{ type: "ESModule", path: "registry.mjs", contents: script.outputFiles[0].text }],
     compatibilityDate: "2026-11-25",
-    compatibilityFlags: ["nodejs_compat"],
+    compatibilityFlags: ["nodejs_compat", "enable_ctx_exports"],
     bindings: { AUTH_TOKENS: JSON.stringify(authTokens), GRANT_KEY: "89".repeat(32), CACHE_ONLY: "true", ...options.bindings },
     d1Databases: { DB: "registry-test" },
     r2Buckets: { ARTIFACTS: "registry-test-artifacts", STAGING: "registry-test-staging" },

@@ -184,7 +184,7 @@ async function extendedRoutes(request: Request, env: RegistryEnv, eco: 'go' | 'n
     if (decoded.startsWith('sumdb/')) {
       const m = /^sumdb\/sum\.golang\.org\/((?:lookup|tile)\/[A-Za-z0-9!._~+@\/-]+)$/.exec(decoded);
       if (!m || m[1].split('/').some(p => !p || p === '.' || p === '..')) throw new HttpError(404, 'Checksum document not found');
-      return new Response(await checksumDocument(env, m[1]), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      return new Response(new Uint8Array(await checksumDocument(env, m[1])), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
     const m = /^(.+)\/(@latest|@v\/list|@v\/(v[A-Za-z0-9._+-]+)\.(info|mod|zip))$/.exec(decoded);
     if (!m || !/^[A-Za-z0-9!._~/-]+$/.test(m[1]) || m[1].split('/').some(p => !p || p === '.' || p === '..')) throw new HttpError(404, 'Go module not found');
