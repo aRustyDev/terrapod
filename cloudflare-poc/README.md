@@ -4,7 +4,7 @@ This proof implements the default merge-then-apply workflow for explicitly linke
 
 ## Verify locally
 
-From this directory, install the locked Node dependencies with `npm ci`. Run `npm run typecheck` and `npm test`. Miniflare supplies isolated D1, R2, and synthetic providers. The runner uses a root-level gzip archive and the existing configured-run contract. The local regression suite can also use an installed OpenTofu binary via `TP_TOFU_BIN`.
+From this directory, install the locked Node dependencies with `npm ci`. Run `npm run typecheck` and `npm test`. Miniflare supplies isolated D1, R2, and synthetic providers. Listener tests require OpenSSL with Ed25519 support. Set `TP_OPENSSL_BIN` when the system OpenSSL lacks it. The runner uses a root-level gzip archive and the existing configured-run contract. The local regression suite can also use an installed OpenTofu binary via `TP_TOFU_BIN`.
 
 The fixture exercises administrator-managed connections at `/api/v1/vcs-connections`, workspace linking through the TFE API, GitHub and GitLab events under `/api/v1/vcs-events`, and run metadata under `/api/tfe/v2/runs`. The fixture-only admin route `POST /api/v1/vcs-poll` runs the same reconciliation used by scheduled polling. Repository contents, credentials, and status targets are synthetic.
 
