@@ -71,7 +71,6 @@ CREATE TABLE vcs_pull_heads (
   PRIMARY KEY (connection_id, repository, pull_number)
 );
 
--- This fence still applies if the fixture transport is disabled.
 CREATE TRIGGER vcs_apply_source
 BEFORE UPDATE OF status ON managed_runs
 WHEN NEW.status IN ('apply_queued', 'applying') AND NEW.status <> OLD.status
@@ -83,6 +82,7 @@ WHEN NEW.status IN ('apply_queued', 'applying') AND NEW.status <> OLD.status
     WHERE vc.configuration_id=NEW.configuration_version_id AND b.workspace_id=NEW.workspace_id
   )
 BEGIN
+  -- This fence still applies if the fixture transport is disabled.
   SELECT RAISE(ABORT,'VCS apply configuration no longer belongs to an active binding');
 END;
 
