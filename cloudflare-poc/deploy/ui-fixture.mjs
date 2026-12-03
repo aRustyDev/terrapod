@@ -33,7 +33,7 @@ if (action === "prepare") {
       redirectUris: [web + "/api/v1/auth/callback"],
       attributes: { "pkce.code.challenge.method": "S256" } }],
     users: users.map(username => ({
-      username, email: email(username), firstName: "TerraPod", lastName: username,
+      id: randomUUID(), username, email: email(username), firstName: "TerraPod", lastName: username,
       enabled: true, emailVerified: true,
       credentials: [{ type: "password", value: credentials[username], temporary: false }],
     })),
@@ -96,8 +96,11 @@ if (action === "prepare") {
   } else {
     assert.ok(users.includes(issuer), "Supply approver or viewer");
     const workspace = await read("workspace");
+    const realm = await read("realm");
+    const subject = realm.users.find(user => user.username === issuer)?.id;
+    assert.ok(subject, "Fixture realm is missing a stable user ID");
     const identities = await request("/api/v1/identities", "GET", undefined, 200);
-    const principal = identities.find(identity => identity.email === email(issuer));
+    const principal = identities.find(identity => identity.email === email(issuer) && identity.subject === subject);
     assert.ok(principal, "Sign in to the disposable fixture before assigning capabilities");
     const readCapabilities = ["workspace:read", "state:read", "config:read", "run:read"];
     await request(`/api/v1/identities/${principal.id}/workspaces/${workspace.id}/capabilities`, "PUT", {
