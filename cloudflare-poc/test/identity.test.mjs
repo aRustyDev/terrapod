@@ -27,7 +27,7 @@ before(async () => {
   pool = new Miniflare(convertV4MiniflareOptions({ host: "127.0.0.1", workers: [{ name: "identity",
     modules: [{ type: "ESModule", path: "worker.mjs", contents: script.outputFiles[0].text }],
     compatibilityDate: "2026-11-18", compatibilityFlags: ["nodejs_compat"],
-    bindings: { AUTH_PROVIDERS: JSON.stringify([provider, saml]), PUBLIC_URL: "https://terrapod.example" },
+    bindings: { AUTH_PROVIDERS: JSON.stringify([provider, saml]), PUBLIC_URL: "https://terrapod.example", UI_BROWSER_ENABLED: "true" },
     d1Databases: { DB: "identity-test" }, serviceBindings: { SAML_HELPER: "saml-helper" },
   }, { name: "saml-helper", compatibilityDate: "2026-11-18", modules: [{ type: "ESModule", path: "helper.mjs", contents: `
     export default { async fetch(request) {
@@ -71,6 +71,7 @@ test("authorization code is single-use and bound to its verifier, client, and re
   await db.prepare("INSERT INTO identity_cli_codes VALUES (?,?,?,?,?,?)")
     .bind(digest(code), principal, "terraform-cli", redirect, pkce, Math.floor(Date.now() / 1000) + 60).run();
   const form = new URLSearchParams({ grant_type: "authorization_code", code, client_id: "terraform-cli", redirect_uri: redirect, code_verifier: verifier });
+  assert.equal((await fetch(base + "/api/v1/auth/token", { method: "POST", body: form })).status, 401);
   const response = await fetch(base + "/oauth/token", { method: "POST", body: form });
   assert.equal(response.status, 200);
   const token = (await response.json()).access_token;
@@ -108,4 +109,50 @@ test("SAML browser state and assertion replay are enforced around the private va
   ({ cookie, form } = await login());
   response = await fetch(base + "/api/v1/auth/saml/acs", { method: "POST", headers: { cookie }, body: form, redirect: "manual" });
   assert.equal(response.status, 401);
+});
+
+
+test("browser OIDC uses same-origin callback and single-use PKCE sessions", async () => {
+  const providers = await (await fetch(base + "/api/terrapod/v1/auth/providers")).json();
+  assert.deepEqual(providers.providers, [{ name: "fixture", type: "oidc" }]);
+  const query = new URLSearchParams({ provider: "fixture", redirect_uri: "https://terrapod.example/auth/callback", state: "state", code_challenge: pkce, code_challenge_method: "S256", response_type: "code" });
+  query.set("redirect_uri", "https://evil.example/auth/callback");
+  assert.equal((await fetch(base + "/api/v1/auth/authorize?" + query, { redirect: "manual" })).status, 400);
+  query.set("redirect_uri", "https://terrapod.example/auth/callback");
+  const cli = await authorize();
+  const response = await fetch(base + "/api/terrapod/v1/auth/authorize?" + query, { redirect: "manual" });
+  assert.equal(response.status, 302);
+  const idp = new URL(response.headers.get("location"));
+  assert.equal(idp.searchParams.get("redirect_uri"), "https://terrapod.example/api/v1/auth/callback");
+  assert.match(response.headers.get("set-cookie"), /HttpOnly/);
+  const cliCookie = cli.headers.get("set-cookie").split(";")[0];
+  const uiCookie = response.headers.get("set-cookie").split(";")[0];
+  assert.notEqual(cliCookie.split("=")[0], uiCookie.split("=")[0]);
+  const bothCookies = { cookie: cliCookie + "; " + uiCookie };
+  assert.equal((await fetch(base + cli.headers.get("location"), { headers: bothCookies })).status, 200);
+
+  const callback = base + "/api/v1/auth/callback?state=" + idp.searchParams.get("state");
+  const cliCookieOnly = await fetch(callback, { headers: { cookie: cliCookie } });
+  assert.equal(cliCookieOnly.status, 400);
+  assert.equal(await cliCookieOnly.text(), "Login session unavailable");
+  const missingCode = await fetch(callback, { headers: bothCookies });
+  assert.equal(missingCode.status, 400);
+  assert.equal(await missingCode.text(), "Invalid identity response");
+
+  const code = "u".repeat(43);
+  await db.prepare("INSERT INTO identity_cli_codes VALUES (?,?,?,?,?,?)").bind(digest(code), "usr-test", "browser", "https://terrapod.example/auth/callback", pkce, Math.floor(Date.now()/1000)+60).run();
+  const form = new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: verifier });
+  const cliForm = new URLSearchParams(form);
+  cliForm.set("client_id", "browser");
+  cliForm.set("redirect_uri", query.get("redirect_uri"));
+  assert.equal((await fetch(base + "/oauth/token", { method: "POST", body: cliForm })).status, 401);
+  const exchange = () => fetch(base + "/api/terrapod/v1/auth/token", { method: "POST", body: form });
+  const result = await exchange();
+  assert.equal(result.status, 200);
+  const token = (await result.json()).session_token;
+  assert.equal((await exchange()).status, 401);
+  const session = () => fetch(base + "/api/v1/auth/session", { headers: { authorization: "Bearer " + token } });
+  assert.equal((await session()).status, 200);
+  await db.prepare("UPDATE identity_tokens SET revoked_at=unixepoch() WHERE token_hash=?").bind(digest(token)).run();
+  assert.equal((await session()).status, 401);
 });
