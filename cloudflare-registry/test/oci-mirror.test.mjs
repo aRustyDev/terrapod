@@ -18,7 +18,7 @@ test('upstream image is verified before admission and cached for readers', async
     if (url.pathname === `/v2/team/image/blobs/${digest(layer)}`) return new Response(layer);
     return new Response('missing',{status:404});
   };
-  const {mf,db} = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:upstream}});
+  const {mf,db} = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:upstream}});
   t.after(() => mf.dispose());
   const pull = (p,method='GET',role='reader') => mf.dispatchFetch('https://test'+p,{method,headers:authorization(role),redirect:'manual'});
   assert.equal((await pull(path,'HEAD')).status,200); assert.equal(calls,3);
@@ -31,11 +31,11 @@ test('upstream image is verified before admission and cached for readers', async
 });
 test('sealed miss never calls upstream; corrupt blobs and redirects are not admitted', async t => {
   let calls = 0;
-  const f0 = await workerFixture({bindings:{CACHE_ONLY:'true',UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:() => {calls++; return new Response('bad');}}});
+  const f0 = await workerFixture({bindings:{CACHE_ONLY:'true',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:() => {calls++; return new Response('bad');}}});
   t.after(() => f0.mf.dispose());
   assert.equal((await f0.mf.dispatchFetch('https://test'+path,{headers:authorization('reader')})).status,404); assert.equal(calls,0);
   for (const mode of ['corrupt','redirect']) {
-    const f = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:req => {
+    const f = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:req => {
       const url = new URL(req.url);
       if (url.pathname.includes('/manifests/')) return new Response(manifest,{headers:{'content-type':media}});
       if (mode === 'redirect') return new Response(null,{status:302,headers:{location:'https://attacker.example/'}});

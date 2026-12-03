@@ -149,7 +149,7 @@ async function finish(request: Request, env: RegistryEnv, name: string, row: Row
 function mirrorOrigin(env: RegistryEnv, name: string): URL | null {
   const parts = name.split('/');
   if (parts.length < 2 || (!parts[0].includes('.') && parts[0] !== 'localhost')) return null;
-  for (const configured of (env.UPSTREAMS || '').split(',')) {
+  for (const configured of (env.OCI_UPSTREAMS || '').split(',')) {
     try {
       const origin = new URL(configured.trim());
       if (origin.protocol === 'https:' && origin.origin === configured.trim() && !origin.username && !origin.password && origin.host === parts[0]) return origin;
@@ -165,7 +165,7 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string): P
   if (!origin) return;
   const upstreamRepo = name.split('/').slice(1).join('/');
   const candidates: { key: string; digest: string; size: number }[] = [];
-  let committed = false;
+  let publishAttempted = false;
   try {
     const upstream = (suffix: string) => new URL(`/v2/${upstreamRepo}/${suffix}`, origin);
     const manifestResponse = await upstreamFetch(env, upstream(`manifests/${digest}`), { headers: { Accept: 'application/vnd.oci.image.manifest.v1+json' } });
@@ -199,15 +199,15 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string): P
       ...candidates.slice(1).map(c => env.DB.prepare("INSERT INTO oci_blobs(repository,digest,object_key,size) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,c.digest,c.key,c.size,name,origin.origin)),
       env.DB.prepare("INSERT INTO oci_manifests(repository,digest,object_key,size,media_type,subject,artifact_type,annotations) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,digest,manifestKey,staged.size,'application/vnd.oci.image.manifest.v1+json',typeof doc.subject?.digest === 'string' ? doc.subject.digest : null,typeof doc.artifactType === 'string' ? doc.artifactType : null,doc.annotations && typeof doc.annotations === 'object' ? JSON.stringify(doc.annotations) : null,name,origin.origin),
     ];
+    publishAttempted = true;
     const result = await env.DB.batch(statements);
-    committed = true;
     for (let i = 1; i < candidates.length; i++) if (!changes(result[i + 1])) await env.ARTIFACTS.delete(candidates[i].key).catch(() => {});
     if (!changes(result[result.length - 1])) await env.ARTIFACTS.delete(manifestKey).catch(() => {});
   } catch (e) {
     if (e instanceof OCIError) throw e;
     fail(400, 'UNSUPPORTED', 'upstream image could not be verified or fetched');
   } finally {
-    if (!committed) await Promise.allSettled(candidates.map(c => env.ARTIFACTS.delete(c.key)));
+    if (!publishAttempted) await Promise.allSettled(candidates.map(c => env.ARTIFACTS.delete(c.key)));
   }
 }
 
