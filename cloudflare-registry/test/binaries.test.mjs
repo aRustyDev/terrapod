@@ -1,0 +1,27 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import * as pgp from 'openpgp';
+import { authorization, workerFixture } from './worker.mjs';
+test('signed binary admission, private download and sealed miss', async t => {
+ const {mf}=await workerFixture({entry:'test/binary-worker.ts'}); t.after(()=>mf.dispose());
+ const call=(path,method='GET',body,role='admin')=>mf.dispatchFetch('https://test'+path,{method,body,headers:authorization(role),redirect:'manual'});
+ const {privateKey,publicKey}=await pgp.generateKey({type:'ecc',curve:'curve25519',userIDs:[{name:'fixture'}]});
+ assert.equal((await call('/api/v1/gpg-keys','POST',JSON.stringify({data:{attributes:{'ascii-armor':publicKey}}}))).status,201);
+ const base='/api/v1/admin/binary-cache/tofu/1.0.0', download='/api/v1/binary-cache/tofu/1.0.0';
+ const archive=Buffer.from('binary fixture'), hash=createHash('sha256').update(archive).digest('hex'), manifest=`${hash}  tofu_1.0.0_linux_amd64.zip\n`;
+ assert.equal((await call(download+'/linux/amd64','GET',undefined,'reader')).status,404);
+ assert.equal((await call(base+'/sha256sums','PUT',manifest,'reader')).status,403);
+ assert.equal((await call(base+'/sha256sums','PUT',manifest)).status,200);
+ assert.equal((await call(base+'/linux/amd64','PUT',archive)).status,422);
+ assert.equal((await call(base+'/sha256sums.sig','PUT','bad')).status,422);
+ const signature=await pgp.sign({message:await pgp.createMessage({binary:new TextEncoder().encode(manifest)}),signingKeys:await pgp.readPrivateKey({armoredKey:privateKey}),detached:true});
+ assert.equal((await call(base+'/sha256sums.sig','PUT',signature)).status,200);
+ assert.equal((await call(base+'/linux/amd64','PUT','wrong')).status,400);
+ assert.equal((await call(base+'/linux/amd64','PUT',archive)).status,201);
+ assert.equal((await call(base+'/linux/amd64','PUT',archive)).status,409);
+ assert.equal(await (await call(download+'/sha256sums','GET',undefined,'reader')).text(),manifest);
+ assert.equal(await (await call(download+'/sha256sums.sig','GET',undefined,'reader')).text(),signature);
+ const response=await call(download+'/linux/amd64','GET',undefined,'reader'); assert.equal(response.status,302); assert.deepEqual(Buffer.from(await (await mf.dispatchFetch(response.headers.get('location'))).arrayBuffer()),archive);
+ assert.deepEqual((await (await call('/api/v1/binary-cache/versions?tool=tofu','GET',undefined,'reader')).json()).data,['1.0.0']);
+});
