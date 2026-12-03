@@ -65,27 +65,30 @@ export async function runByID(env: RunEnv, id: string): Promise<Run> {
   return row;
 }
 
-export async function admitRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string): Promise<Response> {
+export async function admitRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string, allowTyped = false): Promise<Response> {
   const input = await body(request);
   const config = string(input.configuration, /^[\s\S]{1,50000}$/, "configuration");
   const secret = input["apply-secret"] === undefined ? null :
     string(input["apply-secret"], /^sec-[a-f0-9-]{36}$/, "apply secret version");
+  const planSecret = input["plan-secret"] === undefined ? null :
+    string(input["plan-secret"], /^sec-[a-f0-9-]{36}$/, "plan secret version");
   const policy = string(input["runner-policy"] ?? "hosted", /^(hosted|private|either)$/, "runner policy");
   const id = "run-" + crypto.randomUUID();
   await env.ARTIFACTS.put(id + "/main.tf", config, { onlyIf: { etagDoesNotMatch: "*" } });
   const run = await env.DB.prepare(
-    "INSERT INTO managed_runs (id, workspace_id, actor, base_version, status, created_at, updated_at, secret_version, runner_policy)" +
-    " SELECT ?, w.id, ?, w.latest_version, 'queued', ?, ?, ?, ? FROM workspaces w WHERE w.id = ? AND w.deleted_at IS NULL AND execution_mode = 'remote'" +
+    "INSERT INTO managed_runs (id, workspace_id, actor, base_version, status, created_at, updated_at, secret_version, runner_policy, plan_secret_version)" +
+    " SELECT ?, w.id, ?, w.latest_version, 'queued', ?, ?, ?, ?, ? FROM workspaces w WHERE w.id = ? AND w.deleted_at IS NULL AND execution_mode = 'remote'" +
     " AND state_diverged = 0 AND lock_owner IS NULL" +
     " AND (? <> 'hosted' OR NOT EXISTS (SELECT 1 FROM workspace_pool_assignments p WHERE p.workspace_id = w.id))" +
     " AND (? NOT LIKE 'usr-%' OR EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
     " WHERE g.principal_id = ? AND g.workspace_id = w.id AND g.capability = 'run:plan' AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch()))" +
     " AND (? IS NULL OR EXISTS" +
-    " (SELECT 1 FROM secret_versions s WHERE s.id = ? AND s.workspace_id = w.id)) RETURNING *",
-  ).bind(id, actor, now(), now(), secret, policy, workspaceID, policy, actor, actor, tokenHash ?? null, secret, secret).first<Run>();
+    " (SELECT 1 FROM secret_versions s WHERE s.id = ? AND s.workspace_id = w.id AND (s.delivery = 'legacy-apply' OR (s.delivery = 'apply-env' AND ? = 1 AND ? = 'hosted'))))" +
+    " AND (? IS NULL OR (? = 1 AND ? = 'hosted' AND EXISTS (SELECT 1 FROM secret_versions s WHERE s.id = ? AND s.workspace_id = w.id AND s.delivery = 'plan-env'))) RETURNING *",
+  ).bind(id, actor, now(), now(), secret, policy, planSecret, workspaceID, policy, actor, actor, tokenHash ?? null, secret, secret, allowTyped ? 1 : 0, policy, planSecret, allowTyped ? 1 : 0, policy, planSecret).first<Run>();
   if (!run) {
     await env.ARTIFACTS.delete(id + "/main.tf");
-    throw new HttpError(409, "Workspace or apply secret cannot admit a managed run");
+    throw new HttpError(409, "Workspace or secret version cannot admit a managed run");
   }
   const response = runResource(run);
   return new Response(response.body, { status: 201, headers: response.headers });

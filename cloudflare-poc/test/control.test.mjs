@@ -108,9 +108,9 @@ before(async () => {
   control = (await pool.ready).origin;
   db = await pool.getD1Database("DB");
   storage = await pool.getR2Bucket("STATE");
-  for (const file of ["0001_control.sql", "0002_managed_runs.sql", "0003_secret_versions.sql", "0004_runner_pools.sql", "0005_workspace_list_revision.sql", "0006_workspace_lock_metadata.sql", "0007_configuration_versions.sql", "0008_listener_enrollment.sql", "0009_workspace_state.sql", "0010_identity.sql", "0011_tfe_runs.sql", "0012_configured_runs.sql", "0013_run_attempt_logs.sql", "0014_run_pool_eligibility.sql", "0015_configuration_identity_fence.sql", "0016_saved_plans.sql", "0017_pool_list_revision.sql", "0018_deleted_workspaces.sql", "0019_operator_state.sql", "0020_run_events.sql", "0021_configuration_transfers.sql", "0023_auto_apply.sql", "0024_upstream_runner.sql", "0025_restore_history.sql", "0026_operator_receipts.sql", "0027_state_lease_fence.sql", "0028_upstream_artifact_uploads.sql", "0029_unchanged_state.sql", "0030_upstream_artifact_transfers.sql", "0031_rollback_receipts.sql"]) {
+  for (const file of ["0001_control.sql", "0002_managed_runs.sql", "0003_secret_versions.sql", "0004_runner_pools.sql", "0005_workspace_list_revision.sql", "0006_workspace_lock_metadata.sql", "0007_configuration_versions.sql", "0008_listener_enrollment.sql", "0009_workspace_state.sql", "0010_identity.sql", "0011_tfe_runs.sql", "0012_configured_runs.sql", "0013_run_attempt_logs.sql", "0014_run_pool_eligibility.sql", "0015_configuration_identity_fence.sql", "0016_saved_plans.sql", "0017_pool_list_revision.sql", "0018_deleted_workspaces.sql", "0019_operator_state.sql", "0020_run_events.sql", "0021_configuration_transfers.sql", "0023_auto_apply.sql", "0024_upstream_runner.sql", "0025_restore_history.sql", "0026_operator_receipts.sql", "0027_state_lease_fence.sql", "0028_upstream_artifact_uploads.sql", "0029_unchanged_state.sql", "0030_upstream_artifact_transfers.sql", "0031_rollback_receipts.sql", "0032_listener_renewal_receipts.sql", "0033_private_runner_opt_in.sql", "0034_secret_delivery.sql"]) {
     const schema = await readFile(new URL("migrations/" + file, repo), "utf8");
-    for (const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) {
+    for (const statement of schema.replace(/^--.*$/gm, "").trim().split(/\n(?=CREATE|ALTER|DROP)/)) {
       await db.prepare(statement.trim()).run();
     }
   }
@@ -1395,7 +1395,7 @@ test("a real SOPS document is resolved only by its bound active apply lease", {
   }), 201);
   const lease = await (await request("/internal/runner/claim", "POST", undefined, runnerToken)).json();
   const internal = "/internal/runner/runs/" + launched.id + "/";
-  assert.equal((await request(internal + "secrets", "GET", undefined, lease.token)).status, 403);
+  assert.equal((await request(internal + "secrets", "GET", undefined, lease.token)).status, 204);
   const plan = await fetch(control + internal + "plan", {
     method: "PUT", headers: { authorization: "Bearer " + lease.token }, body: "plan authorization fixture",
   });
@@ -1412,4 +1412,69 @@ test("a real SOPS document is resolved only by its bound active apply lease", {
   const audit = await db.prepare("SELECT * FROM secret_access WHERE run_id = ?").bind(launched.id).first();
   assert.equal(audit.secret_version, version.id);
   assert.equal(JSON.stringify(audit).includes(values.private_value), false);
+});
+
+test("real SOPS resolves the exact version per managed phase and denies configure bindings", {
+  skip: !process.env.TP_SOPS_BIN, timeout: 40_000,
+}, async () => {
+  const ws = await newWorkspace("phase-sops");
+  const other = await newWorkspace("phase-sops-other");
+  const workspace = "/api/v1/workspaces/" + ws;
+  const { recipient } = await (await request("/api/v1/secrets/recipient")).json();
+  const fixture = join(sandbox, "phase-sops.json");
+  const protectedValue = () => "synthetic-" + randomBytes(16).toString("hex");
+  const planValue = protectedValue(), applyValue = protectedValue(), rotatedValue = protectedValue();
+  async function version(delivery, payload) {
+    await writeFile(fixture, JSON.stringify(payload), { mode: 0o600 });
+    const { stdout: document } = await run(process.env.TP_SOPS_BIN, ["--encrypt", "--age", recipient, fixture]);
+    return (await attributes(await request(workspace + "/secret-versions", "POST", {
+      name: "same-name", delivery, document,
+    }), 201)).id;
+  }
+  const planVersion = await version("plan-env", { CLOUDFLARE_API_TOKEN: planValue });
+  const applyVersion = await version("apply-env", { CLOUDFLARE_API_TOKEN: applyValue });
+  const configureVersion = await version("configure-credentials", { ansible_vault_auth: { fixture: { password: protectedValue() } } });
+  const configuration = 'resource "terraform_data" "fixture" { input = "fixture" }';
+  const create = (input, at = workspace) => request(at + "/managed-runs", "POST", { configuration, ...input });
+  assert.equal((await create({ "plan-secret": configureVersion })).status, 409);
+  assert.equal((await create({ "apply-secret": configureVersion })).status, 409);
+  assert.equal((await create({ "plan-secret": planVersion, "runner-policy": "private" })).status, 409);
+  assert.equal((await create({ "plan-secret": planVersion }, "/api/v1/workspaces/" + other)).status, 409);
+  const managed = await attributes(await create({ "plan-secret": planVersion, "apply-secret": applyVersion }), 201);
+  await version("plan-env", { CLOUDFLARE_API_TOKEN: rotatedValue });
+  const unrelated = await attributes(await create({}, "/api/v1/workspaces/" + other), 201);
+  async function claim(runID, phase) {
+    const response = await fetch(control + "/internal/runner/claim", { method: "POST", headers: {
+      authorization: "Bearer " + runnerToken, "x-terrapod-run": runID, "x-terrapod-phase": phase,
+    } });
+    assert.equal(response.status, 200);
+    return (await response.json()).token;
+  }
+  const path = "/internal/runner/runs/" + managed.id + "/";
+  const unrelatedToken = await claim(unrelated.id, "plan");
+  assert.equal((await request(path + "secrets", "GET", undefined, unrelatedToken)).status, 401);
+  const planToken = await claim(managed.id, "plan");
+  const planSecrets = await request(path + "secrets", "GET", undefined, planToken);
+  assert.equal(planSecrets.status, 200);
+  assert.equal(planSecrets.headers.get("x-terrapod-secret-delivery"), "plan-env");
+  assert.equal((await planSecrets.json()).CLOUDFLARE_API_TOKEN === planValue, true);
+  const plan = await fetch(control + path + "plan", { method: "PUT", body: "synthetic plan", headers: {
+    authorization: "Bearer " + planToken,
+  } });
+  assert.equal(plan.status, 200);
+  const { digest } = await plan.json();
+  const action = "/api/v1/runs/" + managed.id + "/actions/apply";
+  assert.equal((await request(action, "POST", { "plan-digest": digest })).status, 200);
+  const applyToken = await claim(managed.id, "apply");
+  assert.equal((await request(path + "secrets", "GET", undefined, planToken)).status, 401);
+  const applySecrets = await request(path + "secrets", "GET", undefined, applyToken);
+  assert.equal(applySecrets.status, 200);
+  assert.equal(applySecrets.headers.get("x-terrapod-secret-delivery"), "apply-env");
+  assert.equal((await applySecrets.json()).CLOUDFLARE_API_TOKEN === applyValue, true);
+  await db.prepare("UPDATE managed_runs SET lease_expires=unixepoch() WHERE id=?").bind(managed.id).run();
+  assert.equal((await request(path + "secrets", "GET", undefined, applyToken)).status, 401);
+  const { results } = await db.prepare("SELECT * FROM secret_delivery_audit WHERE run_id=? ORDER BY rowid").bind(managed.id).all();
+  assert.deepEqual(results.map(row => [row.phase, row.secret_version]), [["plan", planVersion], ["apply", applyVersion]]);
+  assert.notEqual(results[0].attempt_nonce, results[1].attempt_nonce);
+  assert.equal([planValue, applyValue, rotatedValue, planToken, applyToken].some(value => JSON.stringify(results).includes(value)), false);
 });

@@ -1,3 +1,4 @@
+import { resolveSecretDelivery } from "./secret-delivery";
 import { createHmac } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { encryptedSize, plaintext } from "./envelope";
@@ -290,7 +291,7 @@ function grant(env: ControlEnv, purpose: string, key: string, expires: number): 
   return expires + "." + signature(env, purpose, key, expires);
 }
 
-function verifyGrant(env: ControlEnv, purpose: string, key: string, token: unknown): number {
+export function verifyGrant(env: ControlEnv, purpose: string, key: string, token: unknown): number {
   if (typeof token !== "string" || !/^\d{10}\.[A-Za-z0-9_-]{43}$/.test(token)) {
     throw new HttpError(403, "Invalid transfer grant");
   }
@@ -713,15 +714,17 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
     const name = string(input.name, /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/, "secret name");
     const document = string(input.document, /^[\s\S]{1,49152}$/, "SOPS document");
     validateSopsDocument(document);
+    const delivery = string(input.delivery ?? "legacy-apply", /^(legacy-apply|plan-env|apply-env|configure-credentials)$/, "secret delivery");
     const secretID = id("sec");
     await env.SECRET_DOCS.put(ws.id + "/" + secretID + ".json", document, { onlyIf: { etagDoesNotMatch: "*" } });
-    await env.DB.prepare("INSERT INTO secret_versions VALUES (?, ?, ?, ?)").bind(secretID, ws.id, name, now()).run();
+    await env.DB.prepare("INSERT INTO secret_versions (id, workspace_id, name, created_at, delivery, ciphertext_sha256) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(secretID, ws.id, name, now(), delivery, hash(document).toString("hex")).run();
     return json({ data: resource("secret-versions", secretID, { name }) }, 201);
   }
   if (path[2] === "managed-runs" && request.method === "POST") {
     if (who.grants) requireCapability(who, ws.id, "run:plan");
     else admin(who);
-    return admitRun(request, env, ws.id, who.id, who.identityTokenHash);
+    return admitRun(request, env, ws.id, who.id, who.identityTokenHash, !who.workspace && !who.grants);
   }
   if (path[2] === "configuration-versions" && request.method === "POST") {
     if (who.run) throw new HttpError(403, "Run credentials cannot upload configuration");
@@ -898,26 +901,18 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
       return new Response(null, { status: permitted ? 204 : 409 });
     }
     if (kind === "secrets" && request.method === "GET") {
-      if (run.status !== "applying") throw new HttpError(403, "Only an active apply can receive apply secrets");
-      if (!run.secret_version) return new Response(null, { status: 204 });
-      const object = await env.SECRET_DOCS.get(run.workspace_id + "/" + run.secret_version + ".json");
-      if (!object || object.size > 48 * 1024) throw new HttpError(503, "Bound secret version unavailable");
-      const response = await env.BROKER.fetch("https://broker/sops/decrypt", {
-        method: "POST",
-        body: JSON.stringify({ document: await object.text() }),
-      });
-      if (!response.ok || !response.body) throw new HttpError(503, "Bound secret resolution failed");
-      const access = await env.DB.prepare(
-        "INSERT INTO secret_access SELECT r.id, r.secret_version, ? FROM managed_runs r JOIN workspaces w ON w.id = r.workspace_id" +
-        " WHERE r.id = ? AND r.lease_hash = ? AND r.lease_expires > ? AND r.status = 'applying'" +
-        " AND w.lock_owner = 'run:' || r.id ON CONFLICT(run_id, secret_version) DO UPDATE SET accessed_at = excluded.accessed_at" +
-        " RETURNING run_id",
-      ).bind(now(), run.id, run.lease_hash, now()).first();
-      if (!access) {
-        await response.body.cancel();
-        throw new HttpError(409, "Apply lease moved before secret delivery");
-      }
-      return new Response(response.body, { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+      return resolveSecretDelivery(env, { sql:
+        "SELECT r.workspace_id, r.id AS run_id, CASE r.status WHEN 'planning' THEN 'plan' ELSE 'apply' END AS phase," +
+        " r.lease_nonce AS attempt_nonce, w.fence, s.id AS secret_version, s.delivery, s.ciphertext_sha256" +
+        " FROM managed_runs r JOIN workspaces w ON w.id = r.workspace_id" +
+        " LEFT JOIN secret_versions s ON s.id = CASE r.status WHEN 'planning' THEN r.plan_secret_version ELSE r.secret_version END" +
+        " AND s.workspace_id = r.workspace_id AND ((r.status = 'planning' AND s.delivery = 'plan-env')" +
+        " OR (r.status = 'applying' AND s.delivery IN ('legacy-apply','apply-env')))" +
+        " WHERE r.id = ? AND r.lease_hash = ? AND r.lease_nonce = ? AND r.lease_expires > unixepoch()" +
+        " AND r.status IN ('planning','applying') AND w.deleted_at IS NULL AND w.state_diverged = 0" +
+        " AND (w.lock_owner = 'run:' || r.id OR (r.status = 'planning' AND r.save_plan = 1 AND r.plan_secret_version IS NULL))" +
+        " AND (CASE r.status WHEN 'planning' THEN r.plan_secret_version ELSE r.secret_version END IS NULL OR s.id IS NOT NULL)",
+        bindings: [run.id, run.lease_hash, run.lease_nonce] });
     }
     if (kind === "state" && request.method === "GET") {
       if (!["applying", "planning"].includes(run.status)) throw new HttpError(403, "An active run is required");
