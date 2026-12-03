@@ -50,6 +50,14 @@ const digestPattern = /^[a-f0-9]{64}$/;
 const maximumPlan = 16 * 1024 * 1024;
 const leaseSeconds = 20 * 60;
 
+function vcsApplySource(run: string, workspace: string) {
+  return "(NOT EXISTS (SELECT 1 FROM vcs_configurations vc WHERE vc.configuration_id=" + run + ".configuration_version_id)" +
+    " AND NOT EXISTS (SELECT 1 FROM vcs_workspace_bindings b WHERE b.workspace_id=" + workspace + ".id)" +
+    " OR EXISTS (SELECT 1 FROM vcs_configurations vc JOIN vcs_workspace_bindings b ON b.revision=vc.binding_revision" +
+    " JOIN vcs_connections c ON c.id=b.connection_id AND c.status='active'" +
+    " WHERE vc.configuration_id=" + run + ".configuration_version_id AND b.workspace_id=" + workspace + ".id))";
+}
+
 export function runResource(run: Run): Response {
   return json({ data: {
     type: "managed-runs", id: run.id,
@@ -183,8 +191,7 @@ export async function changeRun(request: Request, env: RunEnv, run: Run, action:
       " AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch())) AND EXISTS (" +
       " SELECT 1 FROM workspaces w WHERE w.id = managed_runs.workspace_id" +
       " AND w.deleted_at IS NULL AND w.latest_version IS managed_runs.base_version AND w.state_diverged = 0" +
-      (vcsEnabled(env) ? " AND NOT EXISTS (SELECT 1 FROM vcs_workspace_bindings b WHERE b.workspace_id=w.id" +
-      " AND NOT EXISTS (SELECT 1 FROM vcs_configurations vc WHERE vc.configuration_id=managed_runs.configuration_version_id AND vc.binding_revision=b.revision))" : "") +
+      (vcsEnabled(env) ? " AND " + vcsApplySource("managed_runs","w") : "") +
       " AND ((managed_runs.save_plan = 1 AND w.lock_owner IS NULL) OR" +
       " (managed_runs.save_plan = 0 AND w.lock_owner = 'run:' || managed_runs.id))) RETURNING *",
     ).bind(actor, tokenHash ?? null, now(), run.id, digest, actor, actor, tokenHash ?? null, actor, actor, tokenHash ?? null).first<Run>();
@@ -221,8 +228,7 @@ export async function autoConfirmRuns(env: RunEnv, runID: string | null = null):
     " WHERE r.status = 'planned' AND r.auto_apply = 1 AND r.plan_only = 0 AND r.save_plan = 0" +
     " AND r.plan_digest IS NOT NULL AND r.has_changes = 1 AND w.lock_owner = 'run:' || r.id" +
     " AND w.deleted_at IS NULL AND w.state_diverged = 0 AND w.latest_version IS r.base_version" +
-    (vcsEnabled(env) ? " AND NOT EXISTS (SELECT 1 FROM vcs_workspace_bindings b WHERE b.workspace_id=w.id" +
-      " AND NOT EXISTS (SELECT 1 FROM vcs_configurations vc WHERE vc.configuration_id=r.configuration_version_id AND vc.binding_revision=b.revision))" : "") +
+    (vcsEnabled(env) ? " AND " + vcsApplySource("r","w") : "") +
     " AND (r.actor NOT LIKE 'usr-%' OR EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t" +
     " ON t.principal_id = g.principal_id WHERE g.principal_id = r.actor AND g.workspace_id = r.workspace_id" +
     " AND g.capability = 'run:apply' AND t.token_hash = r.actor_token_hash AND t.revoked_at IS NULL AND t.expires_at > unixepoch()))" +
@@ -285,9 +291,7 @@ export async function claimAttempt(env: RunEnv, owner: string, assignedRun: stri
       " ON wp.workspace_id = r.workspace_id AND wp.pool_id = rp.pool_id WHERE rp.run_id = r.id AND ln.listener_id = ?))" : "") +
     " AND (r.configuration_version_id IS NULL OR EXISTS (SELECT 1 FROM configuration_versions cv" +
     " WHERE cv.id = r.configuration_version_id AND cv.workspace_id = r.workspace_id AND cv.status = 'uploaded'))" +
-    (vcsEnabled(env) ? " AND (r.status <> 'apply_queued' OR NOT EXISTS (SELECT 1 FROM vcs_workspace_bindings b" +
-      " WHERE b.workspace_id=w.id AND NOT EXISTS (SELECT 1 FROM vcs_configurations vc" +
-      " WHERE vc.configuration_id=r.configuration_version_id AND vc.binding_revision=b.revision)))" : "") +
+    (vcsEnabled(env) ? " AND (r.status <> 'apply_queued' OR " + vcsApplySource("r","w") + ")" : "") +
     " AND (r.status <> 'apply_queued' OR COALESCE(r.approver_id, r.actor) NOT LIKE 'usr-%' OR EXISTS (" +
     " SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
     " WHERE g.principal_id = COALESCE(r.approver_id, r.actor) AND g.workspace_id = r.workspace_id AND g.capability = 'run:apply'" +

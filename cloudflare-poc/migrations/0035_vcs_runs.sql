@@ -68,3 +68,28 @@ CREATE TABLE vcs_pull_heads (
   head_sha TEXT NOT NULL,
   PRIMARY KEY (connection_id, repository, pull_number)
 );
+
+-- This fence still applies if the fixture transport is disabled.
+CREATE TRIGGER vcs_apply_source
+BEFORE UPDATE OF status ON managed_runs
+WHEN NEW.status IN ('apply_queued', 'applying') AND NEW.status <> OLD.status
+  AND (EXISTS (SELECT 1 FROM vcs_configurations WHERE configuration_id=NEW.configuration_version_id)
+    OR EXISTS (SELECT 1 FROM vcs_workspace_bindings WHERE workspace_id=NEW.workspace_id))
+  AND NOT EXISTS (
+    SELECT 1 FROM vcs_configurations vc JOIN vcs_workspace_bindings b ON b.revision=vc.binding_revision
+    JOIN vcs_connections c ON c.id=b.connection_id AND c.status='active'
+    WHERE vc.configuration_id=NEW.configuration_version_id AND b.workspace_id=NEW.workspace_id
+  )
+BEGIN
+  SELECT RAISE(ABORT,'VCS apply configuration no longer belongs to an active binding');
+END;
+
+CREATE TRIGGER vcs_connection_changed
+AFTER UPDATE ON vcs_connections
+WHEN NEW.status IS NOT OLD.status OR NEW.allowed_repositories IS NOT OLD.allowed_repositories
+  OR NEW.server_url IS NOT OLD.server_url OR NEW.github_installation_id IS NOT OLD.github_installation_id
+  OR NEW.github_app_id IS NOT OLD.github_app_id OR NEW.credential_encrypted IS NOT OLD.credential_encrypted
+BEGIN
+  UPDATE vcs_workspace_bindings SET revision=lower(hex(randomblob(16))),lease=NULL,lease_until=NULL,poll_after=0
+  WHERE connection_id=NEW.id;
+END;
