@@ -1,4 +1,5 @@
 import { HttpError, objectRoute, sealed, type RegistryEnv } from "./core";
+import { moduleRoutes } from "./modules";
 
 export default {
   async fetch(request, env) {
@@ -8,8 +9,13 @@ export default {
         await env.DB.prepare("SELECT version FROM registry_schema").first();
         return Response.json({ ready: true, sealed: sealed(env) });
       }
+      if (pathname === "/.well-known/terraform.json" && request.method === "GET") {
+        return Response.json({ "modules.v1": "/api/tfe/v2/registry/modules/" });
+      }
       const object = await objectRoute(request, env);
       if (object) return object;
+      const module = await moduleRoutes(request, env);
+      if (module) return module;
       throw new HttpError(404, "Route not found");
     } catch (error) {
       if (error instanceof HttpError) {

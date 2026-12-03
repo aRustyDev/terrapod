@@ -3,7 +3,7 @@ import { HttpError, principal, downloadURL, stageBody, type RegistryEnv } from '
 type Module = { id: string; namespace: string; name: string; provider: string; owner: string; labels: string; created_at: string };
 type Version = { id: string; module_id: string; version: string; object_key: string; sha256: string; size: number; created_at: string };
 type Actor = Awaited<ReturnType<typeof principal>>;
-const json = (value: unknown, status = 200) => Response.json(value, { status });
+const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
 const segment = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 function allowed(actor: Actor, module: Module, write = false): boolean {
@@ -74,7 +74,10 @@ export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<
     if (action === 'versions') return json({ modules: [{ versions: (await versions(env, m.id)).map(v => ({ version: v.version })) }] });
     const v = await env.DB.prepare('SELECT * FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first<Version>();
     if (!v) throw new HttpError(404, 'Module version not found');
-    return new Response(null, { status: 204, headers: { 'X-Terraform-Get': await downloadURL(request, env, v.object_key) } });
+    return new Response(null, { status: 204, headers: {
+      'X-Terraform-Get': await downloadURL(request, env, v.object_key),
+      'Cache-Control': 'private, no-store',
+    } });
   }
   if (!management) return null;
   const [, name, provider, version] = management;
