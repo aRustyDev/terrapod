@@ -1,0 +1,5 @@
+# Configure credential fixture
+
+This isolated test adapter demonstrates how a future configure executor can consume a scoped delivery. It does not implement or authorize a production scheduler. `ansible-configure-worker.ts` supplies a test-only selector over fixture attempts and delegates decryption and the final fenced audit write to `resolveSecretDelivery`. A real scheduler must supply a trusted selector over its own active configure attempts, binding workspace, run, secret version, ciphertext digest, lease hash, nonce, expiry and fence.
+
+The fixture creates a private temporary directory, writes machine and labeled Vault credentials with mode 0600, creates and decrypts a synthetic Ansible Vault file, and removes the directory on success and failure. It exercises inventory references with a local connection; it does not establish SSH or prove remote authentication. Run `node --test test/ansible-configure-fixture.test.mjs test/ansible-configure-delivery.test.mjs` with Ansible and ansible-vault available. The Worker test uses synthetic ciphertext and broker response, so it tests resolver integration rather than SOPS cryptography.
