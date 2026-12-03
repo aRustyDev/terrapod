@@ -255,6 +255,7 @@ test("pinned provider and MCP workflow probes", { skip: !process.env.TP_CLIENT_B
   console.log("CLIENT_PROBE_RESULT " + JSON.stringify(result));
   assert.ok(result.mcp.tools_list && result.mcp.create && result.mcp.list && result.mcp.read && result.mcp.denied, "MCP catalog, workspace responses, or denial failed");
   assert.ok(result.provider.schema, "provider schema unavailable");
+  assert.ok(!Object.values(result.provider).includes("unexpected_failure"), "provider probe failed outside the documented API gaps");
 });
 
 test("release Go SDK exercises native workspace lifecycle and scoped denial", { skip: !process.env.TP_PINNED_SDK }, async () => {

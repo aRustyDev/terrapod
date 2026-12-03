@@ -41,7 +41,7 @@ export async function probeClients({ root, host, token, deniedToken, importedID,
     const listed = list.result?.structuredContent;
     const fetched = read.result?.structuredContent;
     const id = created?.id;
-    return { tools_list: ["terrapod_workspace_list", "terrapod_workspace_create", "terrapod_workspace_get"].every(n => names.includes(n)),
+    return { tools: names.sort(), tools_list: ["terrapod_workspace_list", "terrapod_workspace_create", "terrapod_workspace_get"].every(n => names.includes(n)),
       create: Boolean(!create.error && !create.result?.isError && typeof id === "string" && id.startsWith("ws-") && created.name === "mcp-probe" && created.engine === "terraform"),
       list: Boolean(!list.error && !list.result?.isError && Array.isArray(listed?.workspaces) && listed.workspaces.some(ws => ws.id === id && ws.name === "mcp-probe" && ws.engine === "terraform")),
       read: Boolean(!read.error && !read.result?.isError && fetched?.id === id && fetched?.name === "mcp-probe" && fetched?.engine === "terraform") };
@@ -74,17 +74,22 @@ export async function probeClients({ root, host, token, deniedToken, importedID,
     return "unexpected_failure";
   }
   const schema = await command(createDir, ["providers", "schema", "-json"]);
-  let schemaOK = false; try { schemaOK = Boolean(Object.values(JSON.parse(schema.output).provider_schemas)[0].resource_schemas.terrapod_workspace); } catch {}
+  let resourceNames = [], dataSourceNames = [];
+  if (schema.ok) {
+    const [schemas] = Object.values(JSON.parse(schema.output).provider_schemas);
+    resourceNames = Object.keys(schemas.resource_schemas).sort();
+    dataSourceNames = Object.keys(schemas.data_source_schemas ?? {}).sort();
+  }
   const apply = await command(createDir, ["apply", "-auto-approve", "-no-color", "-input=false"]);
   const imported = await command(importDir, ["import", "-no-color", "-input=false", "terrapod_workspace.probe", importedID]);
-  const refresh = imported.ok ? await command(importDir, ["plan", "-refresh-only", "-no-color", "-input=false", "-detailed-exitcode"]) : null;
+  const refresh = imported.ok ? await command(importDir, ["plan", "-refresh-only", "-no-color", "-input=false"]) : null;
   let update = null, destroy = null;
   if (imported.ok) {
     await writeFile(join(importDir, "main.tf"), source.replace("provider-probe", "provider-renamed"));
     update = await command(importDir, ["apply", "-auto-approve", "-no-color", "-input=false"]);
     destroy = await command(importDir, ["destroy", "-auto-approve", "-no-color", "-input=false"]);
   }
-  results.provider = { schema: schemaOK, apply: classification(apply), import: classification(imported),
+  results.provider = { schema: resourceNames.includes("terrapod_workspace"), resources: resourceNames, data_sources: dataSourceNames, apply: classification(apply), import: classification(imported),
     refresh: classification(refresh), update: classification(update), destroy: classification(destroy) };
   return results;
 }
