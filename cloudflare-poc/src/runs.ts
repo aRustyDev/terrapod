@@ -2,6 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { body, hash, HttpError, json, now, record, requireBearer, string } from "./http";
 import { uploadRunLog } from "./run-logs";
 import { plaintext } from "./envelope";
+import { handoffToConfigure } from "./configure-handoff";
 
 interface RunEnv {
   DB: D1Database;
@@ -11,6 +12,7 @@ interface RunEnv {
   OPERATOR_STATE_GATEWAY_ENABLED?: string;
   TRANSFER_URL?: string;
   PRIMARY_PRIVATE_RUNNER?: string;
+  CONFIGURE_ENABLED?: string;
 }
 
 export interface Run {
@@ -32,6 +34,9 @@ export interface Run {
   replacements_json: string;
   secret_version: string | null;
   status: string;
+  configure_id?: string | null;
+  configure_status?: string | null;
+  configure_effective?: number;
   plan_digest: string | null;
   lease_hash: string | null;
   lease_expires: number | null;
@@ -49,18 +54,35 @@ const digestPattern = /^[a-f0-9]{64}$/;
 const maximumPlan = 16 * 1024 * 1024;
 const leaseSeconds = 20 * 60;
 
+export const configureJoin = " LEFT JOIN configure_runs c ON c.parent_run_id = r.id";
+export const configureColumns = "c.id AS configure_id, c.status AS configure_status," +
+  " (r.configuration_version_id IS NOT NULL AND r.plan_only=0 AND r.is_destroy=0 AND r.refresh_only=0" +
+  " AND COALESCE(r.configure_after_apply, EXISTS (SELECT 1 FROM workspace_configure_handoffs h" +
+  " WHERE h.workspace_id=r.workspace_id))) AS configure_effective";
+
+export function managedRunStatus(run: Run): string {
+  if (["queued", "running", "stopping"].includes(run.configure_status ?? "")) return "configuring";
+  if (run.configure_status === "failed") return "failed";
+  if (run.configure_status === "cancelled") return "cancelled";
+  return run.status;
+}
+
 export function runResource(run: Run): Response {
   return json({ data: {
     type: "managed-runs", id: run.id,
-    attributes: { status: run.status, "plan-digest": run.plan_digest, "base-state-version": run.base_version,
-      "runner-policy": run.runner_policy, "runner-owner": run.lease_owner, "job-name": run.job_name },
-    relationships: { workspace: { data: { type: "workspaces", id: run.workspace_id } } },
+    attributes: { status: managedRunStatus(run), "plan-digest": run.plan_digest, "base-state-version": run.base_version,
+      "runner-policy": run.runner_policy, "runner-owner": run.lease_owner, "job-name": run.job_name,
+      ...(run.configure_effective !== undefined ? { "configure-after-apply": Boolean(run.configure_effective),
+        "run-kind": run.configure_effective || run.configure_id ? "full" : "plan_apply" } : {}) },
+    relationships: { workspace: { data: { type: "workspaces", id: run.workspace_id } },
+      ...(run.configure_id ? { configure: { data: { type: "configure-runs", id: run.configure_id } } } : {}) },
   } });
 }
 
 export async function runByID(env: RunEnv, id: string): Promise<Run> {
-  const row = await env.DB.prepare("SELECT r.* FROM managed_runs r JOIN workspaces w ON w.id = r.workspace_id" +
-    " WHERE r.id = ? AND w.deleted_at IS NULL").bind(id).first<Run>();
+  const enabled = env.CONFIGURE_ENABLED === "true";
+  const row = await env.DB.prepare("SELECT r.*" + (enabled ? ", " + configureColumns : "") +
+    " FROM managed_runs r JOIN workspaces w ON w.id = r.workspace_id" + (enabled ? configureJoin : "") + " WHERE r.id = ? AND w.deleted_at IS NULL").bind(id).first<Run>();
   if (!row) throw new HttpError(404, "Managed run not found");
   return row;
 }
@@ -130,15 +152,31 @@ export async function admitConfiguredRun(request: Request, env: RunEnv, workspac
   const destroy = attrs["is-destroy"] === true;
   const refreshOnly = attrs["refresh-only"] === true;
   if (destroy && refreshOnly) throw new HttpError(422, "Destroy and refresh-only cannot be combined");
+  const configureEnabled = env.CONFIGURE_ENABLED === "true";
+  const configureOverride = attrs["configure-after-apply"];
+  if (configureOverride !== undefined && typeof configureOverride !== "boolean") {
+    throw new HttpError(422, "Invalid configure-after-apply option");
+  }
+  if (configureOverride === true) {
+    if (!configureEnabled || destroy || refreshOnly || attrs["plan-only"] === true) {
+      throw new HttpError(422, "Configure after apply requires an eligible apply");
+    }
+    const settings = await env.DB.prepare("SELECT h.workspace_id, cv.speculative FROM workspace_configure_handoffs h" +
+      " LEFT JOIN configuration_versions cv ON cv.id=? AND cv.workspace_id=h.workspace_id WHERE h.workspace_id=?")
+      .bind(versionID, workspaceID).first<{ speculative: number | null }>();
+    if (!settings || settings.speculative === 1) throw new HttpError(422, "Configure after apply requires workspace settings and a non-speculative configuration");
+  }
+  const configureOption = configureOverride === undefined ? null : Number(configureOverride);
   const id = "run-" + crypto.randomUUID();
   const run = await env.DB.prepare(
     "INSERT INTO managed_runs (id, workspace_id, actor, base_version, status, created_at, updated_at," +
-    " runner_policy, configuration_version_id, working_directory, plan_only, save_plan, auto_apply, actor_token_hash, is_destroy, refresh_only, refresh, targets_json, replacements_json)" +
-    " SELECT ?, w.id, ?, w.latest_version, 'queued', ?, ?, 'either', cv.id, w.working_directory, (cv.speculative = 1 OR ? = 1), ?, ?, ?, ?, ?, ?, ?, ?" +
+    " runner_policy, configuration_version_id, working_directory, plan_only, save_plan, auto_apply, actor_token_hash, is_destroy, refresh_only, refresh, targets_json, replacements_json" + (configureEnabled ? ", configure_after_apply" : "") + ")" +
+    " SELECT ?, w.id, ?, w.latest_version, 'queued', ?, ?, 'either', cv.id, w.working_directory, (cv.speculative = 1 OR ? = 1), ?, ?, ?, ?, ?, ?, ?, ?" + (configureEnabled ? ", ?" : "") +
     " FROM workspaces w JOIN configuration_versions cv ON cv.workspace_id = w.id AND cv.id = ?" +
     " WHERE w.id = ? AND w.deleted_at IS NULL AND w.execution_mode = 'remote' AND w.state_diverged = 0 AND (? = 1 OR w.lock_owner IS NULL)" +
     " AND (? = 0 OR cv.speculative = 0)" +
     " AND (? = 0 OR cv.speculative = 0)" +
+    (configureEnabled ? " AND (? IS NOT 1 OR (cv.speculative=0 AND EXISTS (SELECT 1 FROM workspace_configure_handoffs h WHERE h.workspace_id=w.id)))" : "") +
     " AND (? NOT LIKE 'usr-%' OR EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id WHERE g.principal_id = ?" +
     " AND g.workspace_id = w.id AND g.capability = 'run:plan' AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch()))" +
     " AND (? = 0 OR ? NOT LIKE 'usr-%' OR EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
@@ -151,8 +189,8 @@ export async function admitConfiguredRun(request: Request, env: RunEnv, workspac
     " AND (w.latest_version IS NULL OR EXISTS (SELECT 1 FROM state_versions sv WHERE sv.id = w.latest_version" +
     " AND sv.committed_at IS NOT NULL AND sv.deleted_at IS NULL)) RETURNING *",
   ).bind(id, actor, now(), now(), Number(attrs["plan-only"] === true), Number(savePlan), Number(autoApply), tokenHash ?? null, Number(destroy), Number(refreshOnly),
-    Number(attrs.refresh !== false), JSON.stringify(targets), JSON.stringify(replacements), versionID, workspaceID,
-    Number(savePlan), Number(savePlan), Number(autoApply), actor, actor, tokenHash ?? null,
+    Number(attrs.refresh !== false), JSON.stringify(targets), JSON.stringify(replacements), ...(configureEnabled ? [configureOption] : []), versionID, workspaceID,
+    Number(savePlan), Number(savePlan), Number(autoApply), ...(configureEnabled ? [configureOption] : []), actor, actor, tokenHash ?? null,
     Number(autoApply), actor, actor, tokenHash ?? null, Number(destroy), actor, actor, tokenHash ?? null).first<Run>();
   if (!run) throw new HttpError(409, "Workspace or configuration version cannot admit a run");
   const response = runResource(run);
@@ -388,6 +426,11 @@ export async function runnerArtifact(request: Request, env: RunEnv, run: Run, ki
     const input = await body(request);
     const outcome = string(input.outcome, /^(success|failure|unchanged)$/, "run outcome");
     const baselineDigest = outcome === "unchanged" ? string(input["state-sha256"], digestPattern, "unchanged state digest") : null;
+    if (env.CONFIGURE_ENABLED === "true" && await handoffToConfigure(env, run, outcome, baselineDigest)) {
+      // Completion acknowledges the runner's apply phase. Operator views
+      // load the child phase to display the composite result.
+      return runResource({ ...run, status: "applied" });
+    }
     const complete = await env.DB.prepare(
       "UPDATE managed_runs AS r SET status = CASE WHEN r.status = 'planning' THEN 'failed'" +
       " WHEN ? = 'success' AND EXISTS (SELECT 1 FROM workspaces w JOIN state_versions sv ON w.latest_version = sv.id" +

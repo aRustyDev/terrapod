@@ -15,6 +15,9 @@ import { configurationTransferRoute } from "./configuration-transfer";
 import { upstreamArtifactTransferRoute } from "./upstream-artifact-transfer";
 import { upstreamApplyResult, upstreamArtifactLease, upstreamPlanResult, upstreamPostResultArtifact,
   upstreamRunnerRead, upstreamRunnerWrite, upstreamStateDiverged } from "./upstream-runner";
+import { configureRunner } from "./configure";
+import { configureOperatorRoute } from "./configure-api";
+import { signedConfigureLogRoute } from "./configure-reads";
 import { operatorGatewayRoute, runnerGatewayRoute } from "./operator-gateway";
 
 export interface StateEvent {
@@ -52,6 +55,9 @@ export interface ControlEnv {
   OPERATOR_STATE_GATEWAY_ENABLED?: string;
   UPSTREAM_ARTIFACT_GATEWAY_ENABLED?: string;
   UPSTREAM_RUNNER_ENABLED?: string;
+  CONFIGURE_ENABLED?: string;
+  CONFIGURE_POOL_ID?: string;
+  CONFIGURE_POOL_TOKEN?: string;
   PRIMARY_PRIVATE_RUNNER?: string;
   UPSTREAM_POLICY_DISABLED?: string;
   UPSTREAM_CLOUD_IDENTITY_DISABLED?: string;
@@ -609,7 +615,7 @@ async function lock(request: Request, env: ControlEnv, ws: Workspace, who: Actor
     result = await env.DB.prepare(
       "UPDATE workspaces SET lock_owner = NULL, lock_id = NULL, lock_reason = NULL," +
       " fence = fence + (lock_owner IS NOT NULL) WHERE id = ? AND state_diverged = 0" +
-      " AND (lock_owner IS NULL OR lock_owner NOT LIKE 'run:%') AND " +
+      " AND (lock_owner IS NULL OR (lock_owner NOT LIKE 'run:%' AND lock_owner NOT LIKE 'configure:%')) AND " +
       condition + (who.grants ? " AND EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
         " WHERE g.principal_id = ? AND g.workspace_id = workspaces.id AND g.capability = ? AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch())" : "") + " RETURNING *",
     ).bind(...values, ...(who.grants ? [who.id, action === "force-unlock" ? "workspace:force-unlock" : "workspace:lock", who.identityTokenHash] : [])).first<Workspace>();
@@ -810,6 +816,15 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
   if (pathname.startsWith("/api/terrapod/v1/listeners/") && !(listenerDelete && request.method === "DELETE")) {
     return listenerRoutes(request, env, pathname);
   }
+  const native = /^\/api\/(?:v1|terrapod\/v1)\/(.+)$/.exec(pathname);
+  if (env.CONFIGURE_ENABLED === "true" && native?.[1].startsWith("configures/")) {
+    const response = await signedConfigureLogRoute(request, env, pathname);
+    if (response) return response;
+  }
+  if (env.CONFIGURE_ENABLED === "true" && native?.[1].startsWith("configure-runner/")) {
+    const response = await configureRunner(request, env, ["api", "v1", ...native[1].split("/")]);
+    if (response) return response;
+  }
   if (pathname.startsWith("/internal/transfers/")) return transferRoutes(request, env, pathname);
   if (env.UPSTREAM_ARTIFACT_GATEWAY_ENABLED === "true" && pathname.startsWith("/internal/upstream-artifacts/")) {
     return upstreamArtifactTransferRoute(request, env, pathname);
@@ -992,6 +1007,14 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
     return tfeLogRoute(request, env, pathname);
   }
   const who = await actor(request, env);
+  if (env.CONFIGURE_ENABLED === "true" && native && !who.run && (!who.workspace || who.grants)) {
+    const configured = await configureOperatorRoute(request, env, path, {
+      id: who.id, tokenHash: who.identityTokenHash,
+      authorize: (workspaceID, capability) => requireCapability(who, workspaceID, capability),
+      admin: () => admin(who),
+    });
+    if (configured) return configured;
+  }
   if (/^\/api\/(?:v1|terrapod\/v1)\/state-versions\/sv-[a-f0-9-]{36}\/actions\/rollback$/.test(pathname) && request.method === "POST") {
     if (env.OPERATOR_STATE_GATEWAY_ENABLED !== "true" || !env.TRANSFER_URL || !env.PUBLIC_URL) throw new HttpError(503, "State gateway unavailable");
     const sv = await version(env, path[1]);

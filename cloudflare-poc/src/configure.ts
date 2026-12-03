@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { HttpError, json, requireBearer, now, body } from './http';
+import { readConfigureArchive } from "./configure-archive";
 
-export interface ConfigureEnv { DB: D1Database; ARTIFACTS: R2Bucket; CONFIGURE_POOL_TOKEN?: string; CONFIGURE_POOL_ID?: string }
+export interface ConfigureEnv { DB: D1Database; ARTIFACTS: R2Bucket; BROKER?: Fetcher; CONFIGURE_POOL_TOKEN?: string; CONFIGURE_POOL_ID?: string }
 export interface ConfigureManifest { pool: string; archiveKey: string; spec: Record<string, unknown>; deadlineSeconds: number }
 const digest = (v: string | ArrayBuffer) => createHash('sha256').update(typeof v === 'string' ? v : new Uint8Array(v)).digest('hex');
 const id = (prefix: string) => prefix + randomUUID();
@@ -129,9 +130,10 @@ export async function configureRunner(request: Request, env: ConfigureEnv, path:
  if (action==='archive' && request.method==='GET' && path.length===6) {
   const activated = await env.DB.prepare(`UPDATE configure_attempts SET started_at=COALESCE(started_at,unixepoch()) WHERE id IN (SELECT a.id FROM configure_attempts a JOIN configure_runs r ON r.id=a.run_id JOIN workspaces w ON w.id=r.workspace_id WHERE ${active}) RETURNING id`).bind(...args).first();
   if (!activated) throw new HttpError(409, "Lease expired or fenced");
-  const obj=await env.ARTIFACTS.get(row.archive_key);
-  if (!obj) throw new HttpError(404,'Archive missing');
-  return new Response(obj.body,{headers:{"cache-control":"no-store"}});
+  const archive = await env.DB.prepare(`SELECT r.* FROM configure_attempts a JOIN configure_runs r ON r.id=a.run_id JOIN workspaces w ON w.id=r.workspace_id WHERE ${active}`)
+   .bind(...args).first<Parameters<typeof readConfigureArchive>[1]>();
+  if (!archive) throw new HttpError(409, "Lease expired or fenced");
+  return readConfigureArchive(env, archive);
  }
  if (action==='targets' && request.method==='PUT' && path.length===6) {
   const targets=await readJson(request,1024*1024) as any; if (!Array.isArray(targets) || targets.some((x:any)=>!x || typeof x.name!=='string' || !/^[a-f0-9]{64}$/.test(x.identity)) || new Set(targets.map((x:any)=>x.name)).size!==targets.length) throw new HttpError(422,'Invalid targets');

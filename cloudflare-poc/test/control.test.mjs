@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { connect } from "node:http2";
 import { tmpdir } from "node:os";
@@ -21,6 +21,7 @@ const api = "/api/tfe/v2";
 const admin = randomBytes(24).toString("hex");
 const gatewayToken = randomBytes(24).toString("hex");
 const runnerToken = randomBytes(24).toString("hex");
+const configureToken = randomBytes(24).toString("hex");
 const grantKey = randomBytes(32).toString("hex");
 let sandbox, pool, control, transfer, gatewayProcess, sopsProcess, db, storage, proxy;
 let commitFault;
@@ -86,6 +87,7 @@ before(async () => {
       bindings: {
         ADMIN_TOKEN: admin, TRANSFER_TOKEN: gatewayToken, RUNNER_TOKEN: runnerToken,
         GRANT_SIGNING_KEY: grantKey,
+        CONFIGURE_ENABLED: "true", CONFIGURE_POOL_ID: "fixture-configure", CONFIGURE_POOL_TOKEN: configureToken,
         TRANSFER_URL: transfer, PUBLIC_URL: proxyOrigin, LOCAL_STAGING: "true", OPERATOR_STATE_GATEWAY_ENABLED: "true",
       },
       d1Databases: { DB: "control-db" },
@@ -108,7 +110,8 @@ before(async () => {
   control = (await pool.ready).origin;
   db = await pool.getD1Database("DB");
   storage = await pool.getR2Bucket("STATE");
-  for (const file of ["0001_control.sql", "0002_managed_runs.sql", "0003_secret_versions.sql", "0004_runner_pools.sql", "0005_workspace_list_revision.sql", "0006_workspace_lock_metadata.sql", "0007_configuration_versions.sql", "0008_listener_enrollment.sql", "0009_workspace_state.sql", "0010_identity.sql", "0011_tfe_runs.sql", "0012_configured_runs.sql", "0013_run_attempt_logs.sql", "0014_run_pool_eligibility.sql", "0015_configuration_identity_fence.sql", "0016_saved_plans.sql", "0017_pool_list_revision.sql", "0018_deleted_workspaces.sql", "0019_operator_state.sql", "0020_run_events.sql", "0021_configuration_transfers.sql", "0023_auto_apply.sql", "0024_upstream_runner.sql", "0025_restore_history.sql", "0026_operator_receipts.sql", "0027_state_lease_fence.sql", "0028_upstream_artifact_uploads.sql", "0029_unchanged_state.sql", "0030_upstream_artifact_transfers.sql", "0031_rollback_receipts.sql"]) {
+  const migrations = await readdir(new URL("migrations/", repo));
+  for (const file of migrations.filter(name => /^\d{4}_.+\.sql$/.test(name)).sort()) {
     const schema = await readFile(new URL("migrations/" + file, repo), "utf8");
     for (const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) {
       await db.prepare(statement.trim()).run();
@@ -1217,6 +1220,76 @@ test("stock OpenTofu remote plan and apply run through the controller", {
     stopped = true;
     await pump;
   }
+});
+
+test("real OpenTofu apply hands the same run and archive to configure", {
+  skip: !process.env.TP_TOFU_BIN, timeout: 90_000,
+}, async () => {
+  const workspace = await newWorkspace("configure-stock-apply");
+  const dir = join(sandbox, "configure-stock");
+  await mkdir(dir);
+  await writeFile(join(dir, "main.tf"), 'resource "terraform_data" "fixture" { input = "configure-handoff" }');
+  await writeFile(join(dir, "site.yml"), ["- hosts: all", "  gather_facts: false", "  tasks: []", ""].join("\n"));
+  await run("tar", ["-czf", join(dir, "source.tar.gz"), "main.tf", "site.yml"], { cwd: dir });
+  const archive = await readFile(join(dir, "source.tar.gz"));
+  const settings = await request("/api/v1/workspaces/" + workspace + "/configure-after-apply", "PUT", {
+    spec: {
+      configDirectory: ".", playbook: "site.yml", inventoryPaths: [],
+      declaredInventory: { all: { hosts: { fixture: {} } } },
+      dynamicInventory: false, inventoryScripts: false, hardLimit: "", limit: "",
+      imageDigest: "sha256:" + "a".repeat(64),
+    },
+  });
+  assert.equal(settings.status, 204, await settings.clone().text());
+  const cv = await attributes(await request(api + "/workspaces/" + workspace + "/configuration-versions", "POST", {
+    data: { type: "configuration-versions", attributes: { "auto-queue-runs": false } },
+  }), 201);
+  assert.equal((await fetch(cv.attributes["upload-url"], { method: "PUT", body: archive })).status, 200);
+  const admitted = await attributes(await request(api + "/runs", "POST", { data: {
+    type: "runs", attributes: {},
+    relationships: {
+      workspace: { data: { type: "workspaces", id: workspace } },
+      "configuration-version": { data: { type: "configuration-versions", id: cv.id } },
+    },
+  } }), 201);
+  const launch = phase => run(process.execPath, [new URL("../runner/once.mjs", import.meta.url).pathname], {
+    env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true",
+      TP_RUN_ID: admitted.id, TP_RUN_PHASE: phase },
+  });
+  await launch("plan");
+  const planned = await attributes(await request("/api/v1/runs/" + admitted.id), 200);
+  assert.equal(planned.attributes.status, "planned");
+  assert.equal((await request("/api/v1/runs/" + admitted.id + "/actions/apply", "POST",
+    { "plan-digest": planned.attributes["plan-digest"] })).status, 200);
+  await launch("apply");
+  const handoff = await attributes(await request("/api/v1/runs/" + admitted.id), 200);
+  assert.equal(handoff.attributes.status, "configuring");
+  const committed = await current(workspace);
+  const state = await (await fetch(committed.attributes["hosted-state-download-url"])).json();
+  assert.equal(state.resources[0].instances[0].attributes.input.value, "configure-handoff");
+  const claim = await request("/api/v1/configure-runner/claim", "POST", undefined, configureToken);
+  assert.equal(claim.status, 200, await claim.clone().text());
+  const attempt = await claim.json();
+  const receipt = await db.prepare("SELECT parent_run_id, workspace_id FROM configure_runs WHERE id=?")
+    .bind(attempt.runId).first();
+  assert.deepEqual({ ...receipt }, { parent_run_id: admitted.id, workspace_id: workspace });
+  const path = "/api/v1/configure-runner/attempts/" + attempt.attemptId;
+  const call = (action, method, body) => fetch(control + path + "/" + action, {
+    method, body, headers: { Authorization: "Bearer " + attempt.leaseToken, "X-TerraPod-Fence": String(attempt.fence) },
+  });
+  const downloaded = await call("archive", "GET");
+  assert.equal(downloaded.status, 200);
+  assert.deepEqual(Buffer.from(await downloaded.arrayBuffer()), archive);
+  assert.equal((await call("targets", "PUT", JSON.stringify([{ name: "fixture", identity: "b".repeat(64) }]))).status, 204);
+  for (const kind of ["log", "events", "payloads"]) assert.equal((await call("artifacts/" + kind, "PUT", "")).status, 204);
+  const completion = await call("complete", "PUT", JSON.stringify({ outcome: "failure", exitCode: 2,
+    hosts: [{ name: "fixture", ok: 0, changed: 0, failures: 1, unreachable: 0, ignored: 0,
+      rescued: 0, skipped: 0, sawUnreachable: false }],
+  }));
+  assert.equal(completion.status, 204, await completion.clone().text());
+  assert.equal((await current(workspace)).id, committed.id);
+  assert.equal(await db.prepare("SELECT count(*) AS count FROM state_versions WHERE workspace_id=?")
+    .bind(workspace).first("count"), 1);
 });
 
 test("stock Terraform local execution publishes real state through the gateway", {
