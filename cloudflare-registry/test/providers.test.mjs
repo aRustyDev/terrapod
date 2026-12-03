@@ -12,8 +12,13 @@ test('signed provider publication gates platforms and serves both mirror paths',
  assert.equal((await call('/api/v1/gpg-keys','POST',attrs({'ascii-armor':publicKey}),'publisher')).status,403);
  assert.equal((await call('/api/v1/gpg-keys','POST',attrs({'ascii-armor':privateKey}))).status,422);
  assert.equal((await call('/api/v1/gpg-keys','POST',attrs({'ascii-armor':publicKey}))).status,201);
- assert.equal((await call('/api/v1/registry-providers','POST',attrs({name:'example'}),'publisher')).status,201);
+ assert.equal((await call('/api/v1/registry-providers','POST',attrs({name:'example',labels:{team:'registry'}}),'publisher')).status,201);
  const base='/api/v1/registry-providers/private/default/example/versions/1.0.0';
+ assert.equal((await call('/api/v1/registry-providers/private/default/example','GET',undefined,'outsider')).status,404);
+ assert.equal((await call(base+'/shasums','PUT','bad','outsider')).status,404);
+ assert.equal((await call('/api/tfe/v2/registry/providers/default/example/versions','GET',undefined,'outsider')).status,404);
+ assert.equal((await call('/api/v1/provider-mirror/test/default/example/index.json','GET',undefined,'outsider')).status,404);
+ assert.deepEqual((await (await call('/api/v1/registry-providers','GET',undefined,'outsider')).json()).data,[]);
  const data=Buffer.from('provider zip fixture'), sha=createHash('sha256').update(data).digest('hex');
  const manifest=`${sha}  terraform-provider-example_1.0.0_linux_amd64.zip\n`;
  assert.equal((await call(base+'/shasums','PUT',manifest,'publisher')).status,200);
@@ -23,6 +28,9 @@ test('signed provider publication gates platforms and serves both mirror paths',
  assert.equal((await call(base+'/shasums.sig','PUT',signature,'publisher')).status,200);
  assert.equal((await call(base+'/platforms/linux/amd64','PUT',Buffer.from('wrong'),'publisher')).status,400);
  assert.equal((await call(base+'/platforms/linux/amd64','PUT',data,'publisher')).status,200);
+ assert.equal((await call(base+'/shasums','GET',undefined,'outsider')).status,404);
+ assert.equal((await call('/api/tfe/v2/registry/providers/default/example/1.0.0/download/linux/amd64','GET',undefined,'outsider')).status,404);
+ assert.equal((await call('/v1/providers/test/default/example/1.0.0.json','GET',undefined,'outsider')).status,404);
  const result=await call('/api/tfe/v2/registry/providers/default/example/1.0.0/download/linux/amd64','GET',undefined,'reader');
  assert.equal(result.status,200); const payload=await result.json(); assert.equal(payload.shasum,sha); assert.ok(payload.signing_keys.gpg_public_keys[0].ascii_armor);
  assert.deepEqual(Buffer.from(await (await mf.dispatchFetch(payload.download_url)).arrayBuffer()),data);

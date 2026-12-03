@@ -38,7 +38,7 @@ try {
   const { privateKey, publicKey } = await openpgp.generateKey({ type:'ecc', curve:'curve25519', userIDs:[{ name:'Terrapod smoke test' }] });
   const keyResponse = await call('/api/v1/gpg-keys', { role:'admin', method:'POST', expected:201, contentType:'application/json', body:JSON.stringify({data:{type:'gpg-keys',attributes:{namespace:'default','ascii-armor':publicKey}}}) });
   keyId = (await keyResponse.json()).data.id;
-  await call('/api/v1/registry-providers', { role:'publisher', method:'POST', expected:201, contentType:'application/json', body:JSON.stringify({data:{type:'registry-providers',attributes:{name}}}) });
+  await call('/api/v1/registry-providers', { role:'publisher', method:'POST', expected:201, contentType:'application/json', body:JSON.stringify({data:{type:'registry-providers',attributes:{name,labels:{team:'registry'}}}}) });
   providerCreated = true;
   const member = `terraform-provider-${name}_v${version}`;
   await writeFile(join(tmp, member), 'synthetic provider fixture; not executable\n');
