@@ -1,8 +1,9 @@
-import { HttpError, json, type Context } from "./contracts";
+import { HttpError, json, type Context, type Launch } from "./contracts";
 import { fixtureRunner, fixtureUser, parseFixture, resolveFixture } from "./fixture";
 import { handleManual, prepareJob } from "./manual";
 import { advanceWorkflow, handleWorkflow, prepareWorkflow } from "./workflows";
 import { handleSchedules, reconcileSchedules } from "./schedules";
+import { handleLifecycle, reconcileAttempts, stopEvent } from "./lifecycle";
 import { handleRunner } from "./runner";
 import { advanceJob, Controller, type ControllerAdapters } from "./store";
 
@@ -17,8 +18,24 @@ interface Env {
 const adapters: ControllerAdapters = {
   resolve: resolveFixture,
   prepare: (ctx, target, answers) => target.kind === "job-templates" ? prepareJob(ctx, target, answers) : prepareWorkflow(ctx, target, answers),
-  advance: (launch, now) => launch.target.kind === "job-templates" ? advanceJob(launch) : advanceWorkflow(launch, now),
+  advance: advanceLaunch,
 };
+
+function advanceLaunch(launch: Launch, now: number) {
+  if (launch.status === "cancelling") {
+    if (launch.nodes.every(node => node.status !== "cancelling")) launch.status = "cancelled";
+    return;
+  }
+  if (launch.nodes.some(node => node.status === "reconciling")) {
+    launch.status = "reconciling";
+    return;
+  }
+  if (launch.status === "reconciling") launch.status = "running";
+  if (launch.target.kind === "job-templates") advanceJob(launch);
+  else advanceWorkflow(launch, now);
+}
+
+export { reconcileAttempts };
 
 export async function expireApprovals(ctx: Context) {
   const due = await ctx.db.prepare(
@@ -34,7 +51,7 @@ export async function expireApprovals(ctx: Context) {
   }
 }
 
-export function controller(env: Env, actor: string, now = Date.now()) {
+export function controller(env: Env, actor: string, now: number | (() => number) = Date.now) {
   return new Controller(env.DB, actor, now, adapters);
 }
 
@@ -53,12 +70,12 @@ export default {
         const actor = await fixtureUser(request, parseFixture(env.FIXTURE_CREDENTIALS));
         const control = controller(env, actor);
         const path = pathname.slice(api.length).split("/");
-        const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path) ?? await handleSchedules(control, request, path);
+        const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path) ?? await handleSchedules(control, request, path) ?? await handleLifecycle(control, request, path);
         if (result) return result;
       }
       if (pathname.startsWith(internal)) {
         const runner = await fixtureRunner(request, parseFixture(env.FIXTURE_CREDENTIALS));
-        const result = await handleRunner(controller(env, "runner:" + runner.id), runner, request, pathname.slice(internal.length).split("/"));
+        const result = await handleRunner(controller(env, "runner:" + runner.id), runner, request, pathname.slice(internal.length).split("/"), stopEvent);
         if (result) return result;
       }
       throw new HttpError(404, "Route not found");
@@ -70,6 +87,7 @@ export default {
   },
   async scheduled(event, env) {
     const control = controller(env, "system:clock", event.scheduledTime);
+    await reconcileAttempts(control);
     await expireApprovals(control);
     await reconcileSchedules(control, event.scheduledTime);
   },

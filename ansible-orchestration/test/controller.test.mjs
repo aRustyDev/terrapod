@@ -15,7 +15,7 @@ export async function worker(t, settings = {}) {
       d1Databases: { DB: "ansible-db" }, r2Buckets: { ARTIFACTS: "fixture-artifacts" },
       bindings: { FIXTURE_CREDENTIALS: JSON.stringify(credentials) },
     }],
-    ...(settings.persist ? { d1Persist: settings.persist } : {}),
+    ...(settings.persist ? { resourcePersistencePath: settings.persist } : {}),
   }));
   t.after(() => mf.dispose());
   const db = await mf.getD1Database("DB");
@@ -97,4 +97,55 @@ test("schedule ticks deduplicate, coalesce outage windows and check the owner's 
   assert.equal((await call(api + "/schedules/" + second.id)).attributes.blocked, "Workspace capability required");
   const disabled = await call(api + "/schedules/" + second.id, { method: "PATCH", data: { enabled: false } });
   assert.equal(disabled.attributes.enabled, false);
+});
+
+test("restart preserves cancellation and a lost-runner fence", async t => {
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { randomUUID } = await import("node:crypto");
+  const { api, internal, job } = await import("./smoke.mjs");
+  const persist = await mkdtemp(join(tmpdir(), "ansible-test-"));
+  const first = await worker(t, { persist });
+  const template = await first.call(api + "/job-templates", { method: "POST", expected: 201, data: job() });
+  const launch = call => call(api + "/job-templates/" + template.id + "/launch", {
+    method: "POST", expected: 201, key: randomUUID(), data: { answers: { dry_run: true } },
+  });
+  const claimOptions = { method: "POST", actor: "runner", data: { "claim-id": randomUUID() } };
+  const record = await launch(first.call);
+  const claim = await first.call(internal + "/claims", claimOptions);
+  const recordPath = api + "/launches/" + record.id;
+  await first.call(recordPath + "/actions/cancel", { method: "POST", actor: "reader", expected: 403 });
+  const cancelled = await first.call(recordPath + "/actions/cancel", { method: "POST" });
+  assert.equal(cancelled.attributes.status, "cancelling");
+  await first.mf.dispose();
+
+  const second = await worker(t, { persist, reuse: true, credentials: first.credentials });
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  const replay = await second.call(internal + "/claims", claimOptions);
+  assert.equal(replay.id, claim.id);
+  assert.equal(replay.attributes.job, undefined);
+  const attempt = internal + "/attempts/" + claim.id;
+  assert.equal((await second.call(attempt, { actor: "runner" })).attributes.status, "cancelling");
+  const result = { targets: ["fixture"], hosts: [{ host: "fixture", status: "unreached" }] };
+  await second.call(attempt + "/events", {
+    method: "POST", actor: "runner", expected: 409, data: { sequence: 1, kind: "result", status: "failed", result },
+  });
+  const stop = { method: "POST", actor: "runner", data: { sequence: 1, kind: "stopped", result } };
+  await Promise.all([second.call(attempt + "/events", stop), second.call(attempt + "/events", stop)]);
+  const settled = await second.call(recordPath);
+  assert.equal(settled.attributes.status, "cancelled");
+  assert.deepEqual(settled.attributes.nodes[0].result.hosts, result.hosts);
+  assert.equal(settled.attributes.revision, cancelled.attributes.revision + 1);
+
+  const uncertain = await launch(second.call);
+  const claimed = await second.call(internal + "/claims", { ...claimOptions, data: { "claim-id": randomUUID() } });
+  const code = await build({ entryPoints: ["src/worker.ts"], bundle: true, platform: "node", format: "esm", write: false });
+  const { controller, reconcileAttempts } = await import("data:text/javascript;base64," + Buffer.from(code.outputFiles[0].text).toString("base64"));
+  await reconcileAttempts(controller({ DB: second.db }, "system:clock", Date.parse(claimed.attributes["expires-at"])));
+  const path = api + "/launches/" + uncertain.id;
+  assert.equal((await second.call(path)).attributes.status, "reconciling");
+  await second.call(internal + "/claims", { ...claimOptions, data: { "claim-id": randomUUID() }, expected: 204 });
+  await second.call(internal + "/attempts/" + claimed.id + "/events", stop);
+  assert.equal((await second.call(path)).attributes.status, "failed");
 });

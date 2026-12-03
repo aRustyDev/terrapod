@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 
 export const api = "/api/v1/ansible";
 export const internal = "/internal/ansible/v1";
@@ -53,6 +54,8 @@ export async function manualSmoke(call) {
   const replay = await call(path + "/launch", { ...request, expected: 200 });
   assert.equal(replay.id, launch.id);
   await call(path + "/launch", { ...request, data: { answers: { dry_run: false } }, expected: 409 });
+  await call(path, { method: "PATCH", data: { image: "unavailable-image" } });
+  await call(path + "/launch", { ...request, key: randomUUID(), expected: 422 });
   await call(path + "/survey", { method: "PUT", data: { questions: [{ name: "replacement", type: "string", default: "latest" }] } });
   await call(internal + "/claims", { actor: "wrong-pool", method: "POST", data: { "claim-id": randomUUID() }, expected: 204 });
   const claimRequest = { actor: "runner", method: "POST", data: { "claim-id": randomUUID() } };
@@ -60,6 +63,9 @@ export async function manualSmoke(call) {
   assert.equal(claims[0].id, claims[1].id);
   const pinned = claims[0].attributes.job;
   assert.deepEqual(pinned.answers, { dry_run: true });
+  assert.equal(pinned.project, "fixture-project");
+  assert.equal(pinned.playbook, "site.yml");
+  assert.equal(pinned.pool, "fixture-pool");
   assert.match(pinned.commit, /^[a-f0-9]{40}$/);
   assert.match(pinned.image, /@sha256:[a-f0-9]{64}$/);
   assert.match(pinned.inventory.digest, /^sha256:[a-f0-9]{64}$/);
@@ -82,7 +88,7 @@ export async function manualSmoke(call) {
   return { launch: "succeeded", duplicateLaunch: "same record", duplicateClaim: "same attempt", duplicateResult: "one transition" };
 }
 
-if (process.argv[2] && process.argv[3]) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2] && process.argv[3]) {
   const url = new URL(process.argv[2]);
   const { FIXTURE_CREDENTIALS } = JSON.parse(await readFile(process.argv[3], "utf8"));
   const response = await fetch(new URL("/readyz", url));
