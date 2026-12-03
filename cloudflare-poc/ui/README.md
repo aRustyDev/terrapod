@@ -1,6 +1,6 @@
 # Upstream UI on Workers
 
-This adapter builds the `web/` directory from TerraPod v2.0.0-beta.7, commit `9f90abaad84d50556ee3bcd705eb9569439b5f35`. `prepare.sh` verifies the codeload archive SHA-256 before extracting it, disables the Node-only standalone output in the scratch config, installs the pinned lockfile with Next 16.4.5 and vinext 1.4.7, and places the build in the ignored `build/web` directory. An already downloaded identical archive can be passed with `TERRAPOD_ARCHIVE=/absolute/path`.
+This adapter builds the `web/` directory from TerraPod v2.0.0-beta.7, commit `9f90abaad84d50556ee3bcd705eb9569439b5f35`. `prepare.sh` verifies the codeload archive SHA-256 before extracting it, disables the Node-only standalone output and the Node HTTP metrics listener in the scratch copy, installs the pinned lockfile with Next 16.4.5 and vinext 1.4.7, and places the build in the ignored `build/web` directory. An already downloaded identical archive can be passed with `TERRAPOD_ARCHIVE=/absolute/path`.
 
 Use Node 26.12 or newer. From this directory:
 
