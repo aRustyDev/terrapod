@@ -1,0 +1,29 @@
+name: Cloudflare registry
+on:
+  pull_request:
+    branches: [cloudflare/registry-beta7]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [cloudflare/registry-beta7]
+
+permissions:
+  contents: read
+
+jobs:
+  registry:
+    name: registry
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare-registry
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+          cache: npm
+          cache-dependency-path: cloudflare-registry/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build -- --mode development
+      - run: npm test
