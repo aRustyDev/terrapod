@@ -9,3 +9,9 @@ Use `--mode ui-fixture` with a fresh `TP_FIXTURE_PREFIX=terrapod-ui-<8–12 lowe
 5. Install the E2E project's locked dependencies and Chromium. Run `node e2e/terrapod-ui-preview.mjs "$fixture_dir"` from the repository root. The test signs in as both fixture users, grants their workspace capabilities, downloads state, queues a run, checks the plan log, and verifies approval.
 
 Keep Keycloak reachable during the preview window. After it ends, stop the tunnel and disposable Keycloak container and remove resources bearing that exact fixture prefix.
+
+## Rendering choice
+
+A Next.js 16.4.5 static-export probe stopped on a dynamic route without `generateStaticParams()`. Workspace and run deep links contain IDs that are created after the build. The root layout also resolves locale and theme from request cookies, and the app uses server route handlers and rewrites. A client-only export would require replacing those runtime behaviors. vinext renders the pinned routes on demand and leaves compiled client files to Workers Static Assets.
+
+On the local ARM Docker host, Keycloak 26.3 crashed in the JVM performance sampler during the preview. Start this disposable realm with `JAVA_OPTS_APPEND=-XX:-UsePerfData` on that host. Fixture identities retain their subjects across a container restart.
