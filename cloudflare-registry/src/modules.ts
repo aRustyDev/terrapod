@@ -1,3 +1,5 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import { HttpError, principal, downloadURL, stageBody, type RegistryEnv } from './core';
 
 type Module = { id: string; namespace: string; name: string; provider: string; owner: string; labels: string; created_at: string };
@@ -144,11 +146,62 @@ async function validateModuleArchive(env: RegistryEnv, key: string): Promise<voi
   } finally { reader.releaseLock(); }
 }
 
+type Upload = { id: string; module_id: string; version: string; expires: number; created_at: string };
+function receiptSignature(env: RegistryEnv, id: string, expires: number): string {
+  if (!/^[a-f0-9]{64}$/.test(env.GRANT_KEY ?? '')) throw new HttpError(503, 'Upload grants unavailable');
+  return createHmac('sha256', Buffer.from(env.GRANT_KEY, 'hex')).update(`module-upload-v1\n${id}\n${expires}`).digest('hex');
+}
+async function publishModule(request: Request, env: RegistryEnv, m: Module, version: string): Promise<Response> {
+  if (!versionPattern.test(version)) throw new HttpError(422, 'Invalid version');
+  if (!request.body) throw new HttpError(400, 'Empty request body');
+  if (await env.DB.prepare('SELECT id FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first()) throw new HttpError(409, 'Version already published');
+  const key = `modules/${m.id}/${crypto.randomUUID()}.tar.gz`;
+  const staged = await stageBody(request.body, env.ARTIFACTS, key, { maxBytes: 100 * 1024 * 1024 });
+  if (!staged.size) { await env.ARTIFACTS.delete(key); throw new HttpError(400, 'Empty request body'); }
+  try { await validateModuleArchive(env, key); } catch (error) { await env.ARTIFACTS.delete(key); throw error; }
+  const id = `modver-${crypto.randomUUID()}`;
+  const created = new Date().toISOString();
+  let inserted;
+  try {
+    inserted = await env.DB.prepare('INSERT OR IGNORE INTO registry_module_versions (id, module_id, version, object_key, sha256, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, m.id, version, key, staged.sha256, staged.size, created).run();
+  } catch (error) {
+    // The write may have committed even if D1 lost its response. Never remove
+    // the candidate unless a subsequent read proves another publisher won.
+    let winner: Version | null;
+    try {
+    winner = await env.DB.prepare('SELECT * FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first<Version>();
+    } catch { throw error; }
+    if (winner?.id === id && winner.object_key === key) {
+    return json({ data: { id, type: 'registry-module-versions', attributes: { version, status: 'uploaded', 'created-at': created, 'interface-error': null } } });
+    }
+    if (winner && winner.object_key !== key) await env.ARTIFACTS.delete(key);
+    throw error;
+  }
+  if (!inserted.meta.changes) {
+    await env.ARTIFACTS.delete(key);
+    throw new HttpError(409, 'Version already published');
+  }
+  return json({ data: { id, type: 'registry-module-versions', attributes: { version, status: 'uploaded', 'created-at': created, 'interface-error': null } } });
+}
+
 export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<Response | null> {
   const path = new URL(request.url).pathname;
   const cli = path.match(/^\/api\/(?:v2|tfe\/v2)\/registry\/modules\/([^/]+)\/([^/]+)\/([^/]+)\/(versions|([^/]+)\/download)$/);
-  const management = path.match(/^\/api\/(?:v1|v2|terrapod\/v1)\/registry-modules(?:\/private\/default\/([^/]+)\/([^/]+)(?:\/versions\/([^/]+)\/upload)?)?$/);
-  if (!cli && !management) return null;
+  const management = path.match(/^\/api\/(?:v1|v2|terrapod\/v1)\/registry-modules(?:\/private\/default\/([^/]+)\/([^/]+)(?:\/(versions)|\/versions\/([^/]+)\/upload)?)?$/);
+  const receipt = path.match(/^\/module-uploads\/(modup-[a-f0-9-]{36})$/);
+  if (!cli && !management && !receipt) return null;
+  if (receipt) {
+    if (request.method !== 'PUT') return null;
+    const params = new URL(request.url).searchParams, expiresText = params.get('expires') ?? '', signature = params.get('signature') ?? '';
+    if (!/^\d{10}$/.test(expiresText) || !/^[a-f0-9]{64}$/.test(signature)) throw new HttpError(404, 'Upload not found');
+    const expires = Number(expiresText), actual = Buffer.from(signature, 'hex'), expected = Buffer.from(receiptSignature(env, receipt[1], expires), 'hex');
+    if (expires <= Math.floor(Date.now() / 1000) || !timingSafeEqual(actual, expected)) throw new HttpError(404, 'Upload not found');
+    const upload = await env.DB.prepare('SELECT * FROM registry_module_uploads WHERE id = ? AND expires = ?').bind(receipt[1], expires).first<Upload>();
+    if (!upload) throw new HttpError(404, 'Upload not found');
+    const module = await env.DB.prepare('SELECT * FROM registry_modules WHERE id = ?').bind(upload.module_id).first<Module>();
+    if (!module) throw new HttpError(404, 'Module not found');
+    return publishModule(request, env, module, upload.version);
+  }
   const actor = await principal(request, env, 'bearer');
   if (cli && request.method === 'GET') {
     const [, namespace, name, provider, action, version] = cli;
@@ -163,7 +216,7 @@ export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<
     } });
   }
   if (!management) return null;
-  const [, name, provider, version] = management;
+  const [, name, provider, createVersion, version] = management;
   if (!name && request.method === 'POST') {
     if (actor.role === 'read') throw new HttpError(403, 'Requires write permission');
     const attrs = (await readJSON(request))?.data?.attributes;
@@ -183,39 +236,22 @@ export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<
     return json({ data, meta: { 'current-page': 1, 'total-count': data.length, 'total-pages': 1 } });
   }
   if (!name || !segment.test(name) || !segment.test(provider)) throw new HttpError(404, 'Module not found');
-  const m = requireModule(await getModule(env, name, provider), actor, request.method === 'PUT');
-  if (!version && request.method === 'GET') return json({ data: moduleJSON(m, await versions(env, m.id), actor) });
+  const m = requireModule(await getModule(env, name, provider), actor, request.method === 'PUT' || !!createVersion);
+  if (createVersion && request.method === 'POST') {
+    const version = (await readJSON(request))?.data?.attributes?.version;
+    if (typeof version !== 'string' || !versionPattern.test(version)) throw new HttpError(422, 'Invalid version');
+    if (await env.DB.prepare('SELECT id FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first()) throw new HttpError(409, 'Version already exists');
+    const id = `modup-${crypto.randomUUID()}`, created = new Date().toISOString(), expires = Math.floor(Date.now() / 1000) + 3600;
+    const signature = receiptSignature(env, id, expires);
+    const result = await env.DB.prepare('INSERT OR IGNORE INTO registry_module_uploads (id, module_id, version, expires, created_at) VALUES (?, ?, ?, ?, ?)').bind(id, m.id, version, expires, created).run();
+    if (!result.meta.changes) throw new HttpError(409, 'Version already exists');
+    const url = new URL(`/module-uploads/${id}`, request.url);
+    url.searchParams.set('expires', String(expires)); url.searchParams.set('signature', signature);
+    return json({ data: { id, type: 'registry-module-versions', attributes: { version, status: 'pending', 'created-at': created }, links: { upload: url.toString() } } }, 201);
+  }
+  if (!createVersion && !version && request.method === 'GET') return json({ data: moduleJSON(m, await versions(env, m.id), actor) });
   if (version && request.method === 'PUT') {
-    if (!versionPattern.test(version)) throw new HttpError(422, 'Invalid version');
-    if (!request.body) throw new HttpError(400, 'Empty request body');
-    if (await env.DB.prepare('SELECT id FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first()) throw new HttpError(409, 'Version already published');
-    const key = `modules/${m.id}/${crypto.randomUUID()}.tar.gz`;
-    const staged = await stageBody(request.body, env.ARTIFACTS, key, { maxBytes: 100 * 1024 * 1024 });
-    if (!staged.size) { await env.ARTIFACTS.delete(key); throw new HttpError(400, 'Empty request body'); }
-    try { await validateModuleArchive(env, key); } catch (error) { await env.ARTIFACTS.delete(key); throw error; }
-    const id = `modver-${crypto.randomUUID()}`;
-    const created = new Date().toISOString();
-    let inserted;
-    try {
-      inserted = await env.DB.prepare('INSERT OR IGNORE INTO registry_module_versions (id, module_id, version, object_key, sha256, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, m.id, version, key, staged.sha256, staged.size, created).run();
-    } catch (error) {
-      // The write may have committed even if D1 lost its response. Never remove
-      // the candidate unless a subsequent read proves another publisher won.
-      let winner: Version | null;
-      try {
-        winner = await env.DB.prepare('SELECT * FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first<Version>();
-      } catch { throw error; }
-      if (winner?.id === id && winner.object_key === key) {
-        return json({ data: { id, type: 'registry-module-versions', attributes: { version, status: 'uploaded', 'created-at': created, 'interface-error': null } } });
-      }
-      if (winner && winner.object_key !== key) await env.ARTIFACTS.delete(key);
-      throw error;
-    }
-    if (!inserted.meta.changes) {
-      await env.ARTIFACTS.delete(key);
-      throw new HttpError(409, 'Version already published');
-    }
-    return json({ data: { id, type: 'registry-module-versions', attributes: { version, status: 'uploaded', 'created-at': created, 'interface-error': null } } });
+    return publishModule(request, env, m, version);
   }
   return null;
 }

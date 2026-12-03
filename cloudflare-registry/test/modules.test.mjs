@@ -25,7 +25,7 @@ function setup() {
   db.exec(requireSQL);
   const objects = new Map();
   const failures = { afterInsert: false, beforeInsert: false, read: false };
-  const env = { DB: { prepare(sql) { return { bind(...args) { return {
+  const env = { GRANT_KEY: 'a'.repeat(64), DB: { prepare(sql) { return { bind(...args) { return {
     async first() { if (failures.read && sql.includes('SELECT * FROM registry_module_versions')) throw new Error('read failed'); return db.prepare(sql).get(...args) ?? null; },
     async all() { return { results: db.prepare(sql).all(...args) }; },
     async run() { if (failures.beforeInsert && sql.includes('INSERT OR IGNORE INTO registry_module_versions')) throw new Error('write failed'); const changes = Number(db.prepare(sql).run(...args).changes); if (failures.afterInsert && sql.includes('INSERT OR IGNORE INTO registry_module_versions')) throw new Error('response lost'); return { meta: { changes } }; },
@@ -46,7 +46,7 @@ function archive(name, content = 'x', type = '0') {
   const sum = header.reduce((a, b) => a + b, 0); field(148, 8, sum.toString(8).padStart(6, '0') + '\0 ');
   return gzipSync(Buffer.concat([header, data, Buffer.alloc((512 - data.length % 512) % 512), Buffer.alloc(1024)]));
 }
-const requireSQL = await readFile(join(dir, '../migrations/0010_modules.sql'), 'utf8');
+const requireSQL = await readFile(join(dir, '../migrations/0010_modules.sql'), 'utf8') + await readFile(join(dir, '../migrations/0011_module_uploads.sql'), 'utf8');
 const base = '/api/v1/registry-modules/private/default/vpc/aws';
 
 test('direct publisher round trip, aliases, and immutable version', async () => {
@@ -121,4 +121,23 @@ test('accepts Go archive/tar publisher format including PAX long paths', async (
   await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
   const fixture = await readFile(join(dir, 'fixtures/go-publisher.tar.gz'));
   assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', fixture)).status, 200);
+});
+
+
+test('staged version uses signed receipt and finalizes only valid archive', async () => {
+  const { call, objects } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  const create = await call(`${base}/versions`, 'POST', JSON.stringify({ data: { attributes: { version: '1.0.0' } } }));
+  assert.equal(create.status, 201);
+  const data = (await create.json()).data;
+  assert.equal(data.attributes.status, 'pending');
+  const url = new URL(data.links.upload), receipt = url.pathname + url.search;
+  assert.equal((await call(`${base}/versions`, 'POST', JSON.stringify({ data: { attributes: { version: '1.0.0' } } }))).status, 409);
+  assert.equal((await call(url.pathname + '?expires=' + url.searchParams.get('expires') + '&signature=' + '0'.repeat(64), 'PUT', archive('main.tf'))).status, 404);
+  assert.equal((await call(receipt, 'PUT', archive('../escape'))).status, 400);
+  assert.equal(objects.size, 0);
+  assert.equal((await call('/api/v2/registry/modules/default/vpc/aws/1.0.0/download')).status, 404);
+  assert.equal((await call(receipt, 'PUT', archive('main.tf'))).status, 200);
+  assert.equal((await call(receipt, 'PUT', archive('main.tf'))).status, 409);
+  assert.equal((await call('/api/v2/registry/modules/default/vpc/aws/1.0.0/download')).status, 204);
 });
