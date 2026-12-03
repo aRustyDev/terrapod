@@ -77,6 +77,14 @@ try {
   const downloaded = await fetch(metadata.download_url, {redirect:'manual'});
   if (!downloaded.ok) throw new Error(`Artifact download returned ${downloaded.status}`);
   if (createHash('sha256').update(Buffer.from(await downloaded.arrayBuffer())).digest('hex') !== sha) throw new Error('Downloaded artifact digest mismatch');
+  const mirror = await (await call(`/api/v1/provider-mirror/${origin.hostname}/default/${name}/${version}.json`)).json();
+  const hashes = mirror.archives?.[`${os}_${arch}`]?.hashes ?? [];
+  if (!hashes.includes(`zh:${sha}`)) throw new Error('Private mirror omitted the expected ZIP hash');
+  if (process.env.TP_REGISTRY_CHECK_H1 === 'true') {
+    const memberHash = createHash('sha256').update(await readFile(join(tmp, member))).digest('hex');
+    const directoryHash = createHash('sha256').update(`${memberHash}  ${member}\n`).digest('base64');
+    if (!hashes.includes(`h1:${directoryHash}`)) throw new Error('Private mirror returned the wrong directory hash');
+  }
   if (options.length) {
     const host=origin.host;
     const config=`terraform {\n  required_providers {\n    fixture = { source = "${host}/default/${name}", version = "${version}" }\n  }\n}\n`;

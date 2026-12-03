@@ -1,6 +1,6 @@
 # TerraPod beta.7 registry qualification
 
-Reference commit `9f90abaad84d50556ee3bcd705eb9569439b5f35`. These results use stock clients with synthetic module, provider and image data, and public sample packages warmed through the isolated registry.
+Reference commit `9f90abaad84d50556ee3bcd705eb9569439b5f35`. The hosted checks used OpenTofu 1.12.4, Terraform 1.15.6, Skopeo 1.25.2, and stock npm and pip with synthetic module, provider and image data, and public sample packages warmed through the isolated registry.
 
 | Surface | Implemented | Local evidence | Hosted evidence | Remaining |
 |---|---|---|---|---|
