@@ -23,7 +23,7 @@ test("primary private runner requires an administrator opt-in for the exact work
     const origin = (await worker.ready).origin, db = await worker.getD1Database("DB");
     for (const name of (await readdir(new URL("migrations/", project))).filter(n => n.endsWith(".sql")).sort()) {
       const schema = await readFile(new URL("migrations/" + name, project), "utf8");
-      for (const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) await db.prepare(statement.trim()).run();
+      for (const statement of schema.replace(/^--.*$/gm, "").trim().split(/\n(?=CREATE|ALTER|DROP)/)) await db.prepare(statement.trim()).run();
     }
     const ws = "ws-" + randomUUID(), pool = "apool-" + randomUUID(), otherPool = "apool-" + randomUUID();
     const listener = "listener-" + randomUUID(), run = "run-" + randomUUID(), nonce = randomUUID();
@@ -106,7 +106,7 @@ test("control entrypoint gates upstream routes and authenticates result-before-b
       const origin=(await worker.ready).origin, db=await worker.getD1Database("DB");
       for (const name of (await readdir(new URL("migrations/",project))).filter(n=>n.endsWith('.sql')).sort()) {
         const schema=await readFile(new URL("migrations/"+name,project),"utf8");
-        for(const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) await db.prepare(statement.trim()).run();
+        for(const statement of schema.replace(/^--.*$/gm, "").trim().split(/\n(?=CREATE|ALTER|DROP)/)) await db.prepare(statement.trim()).run();
       }
       const workspace="ws-"+randomUUID(), run="run-"+randomUUID(), token="runlease."+randomUUID()+randomUUID();
       await db.prepare("INSERT INTO workspaces (id,name,created_at) VALUES (?,'control-integration',unixepoch())").bind(workspace).run();

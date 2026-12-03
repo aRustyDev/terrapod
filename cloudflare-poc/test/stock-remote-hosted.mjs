@@ -12,7 +12,7 @@ const api="/api/tfe/v2";
 
 // Keep credentials outside the configuration directory OpenTofu uploads.
 export async function prepareRemoteWorkspace(root,hostname,name,token) {
-  assert.match(hostname,/^terrapod-qual-[a-f0-9]{8,20}\.sow\.foo$/);
+  assert.match(hostname,/^terrapod-qual-[a-f0-9]{8,20}\.example\.test$/);
   assert.match(name,/^[a-z0-9-]+$/);
   const workdir=join(root,"configuration"), home=join(root,"home");
   await mkdir(workdir,{mode:0o700}); await mkdir(home,{mode:0o700});
