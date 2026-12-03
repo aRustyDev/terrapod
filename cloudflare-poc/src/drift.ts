@@ -8,7 +8,8 @@ export async function driftAttributes(env: DriftEnv, workspaceID: string): Promi
     enabled: number; interval_seconds: number; status: string | null; latest_run_id: string | null; checked_at: number | null;
   }>();
   return { "drift-detection-enabled": row?.enabled === 1, "drift-detection-interval-seconds": row?.interval_seconds ?? 86400,
-    "drift-status": row?.status ?? null, "drift-latest-run-id": row?.latest_run_id ?? null, "drift-checked-at": row?.checked_at ?? null };
+    "drift-status": row?.status ?? "", "drift-latest-run-id": row?.latest_run_id ?? null,
+    "drift-last-checked-at": row?.checked_at ? new Date(row.checked_at * 1000).toISOString() : null };
 }
 
 export async function setDriftSettings(env: DriftEnv, workspaceID: string, enabled: boolean, intervalSeconds: number): Promise<void> {
@@ -29,10 +30,15 @@ export async function scheduleDrift(env: DriftEnv, resolve: DriftResolver): Prom
       " WHERE workspace_id = ? AND enabled = 1 AND next_check_at <= unixepoch() AND (claim_expires IS NULL OR claim_expires <= unixepoch()) RETURNING workspace_id")
       .bind(token, workspaceID).first();
     if (!claimed) continue;
+    let retry = true;
     try {
       const workspace = await env.DB.prepare("SELECT latest_version, lock_owner, state_diverged, execution_mode FROM workspaces WHERE id = ? AND deleted_at IS NULL")
         .bind(workspaceID).first<{latest_version: string | null; lock_owner: string | null; state_diverged: number; execution_mode: string}>();
-      if (!workspace || !workspace.latest_version || workspace.lock_owner || workspace.state_diverged || workspace.execution_mode !== "remote") continue;
+      if (!workspace || !workspace.latest_version || workspace.execution_mode !== "remote") {
+        retry = false;
+        continue;
+      }
+      if (workspace.lock_owner || workspace.state_diverged) continue;
       const source = await resolve(env, workspaceID);
       const fallback = source ? null : await env.DB.prepare("SELECT cv.id FROM managed_runs r JOIN configuration_versions cv ON cv.id = r.configuration_version_id" +
         " WHERE r.workspace_id = ? AND r.status = 'applied' AND r.plan_only = 0 AND r.has_changes = 1 AND cv.status = 'uploaded'" +
@@ -45,17 +51,19 @@ export async function scheduleDrift(env: DriftEnv, resolve: DriftResolver): Prom
         " SELECT ?, w.id, 'system:drift', w.latest_version, 'queued', unixepoch(), unixepoch(), 'either', cv.id, w.working_directory, 1" +
         " FROM workspaces w JOIN configuration_versions cv ON cv.id = ? AND cv.workspace_id = w.id AND cv.status = 'uploaded'" +
         " JOIN state_versions sv ON sv.id = w.latest_version AND sv.committed_at IS NOT NULL AND sv.deleted_at IS NULL" +
-        " JOIN workspace_drift d ON d.workspace_id = w.id AND d.claim_token = ? AND d.enabled = 1" +
+        " JOIN workspace_drift d ON d.workspace_id = w.id AND d.claim_token = ? AND d.claim_expires > unixepoch() AND d.enabled = 1" +
         " WHERE w.id = ? AND w.deleted_at IS NULL AND w.execution_mode = 'remote' AND w.state_diverged = 0 AND w.lock_owner IS NULL")
         .bind(runID, version, token, workspaceID);
       const link = env.DB.prepare("INSERT INTO drift_runs (run_id, workspace_id, commit_sha, branch) SELECT id, workspace_id, ?, ? FROM managed_runs WHERE id = ?")
         .bind(source?.commit ?? null, source?.branch ?? null, runID);
-      await env.DB.batch([insert, link]);
+      const [admitted] = await env.DB.batch([insert, link]);
+      retry = admitted.meta.changes === 0;
     } catch {
       // Source failures are isolated per workspace and preserve the prior result.
     } finally {
-      await env.DB.prepare("UPDATE workspace_drift SET claim_token = NULL, claim_expires = NULL, next_check_at = unixepoch() + interval_seconds" +
-        " WHERE workspace_id = ? AND claim_token = ?").bind(workspaceID, token).run();
+      await env.DB.prepare("UPDATE workspace_drift SET claim_token = NULL, claim_expires = NULL," +
+        " next_check_at = unixepoch() + CASE WHEN ? THEN 60 ELSE interval_seconds END" +
+        " WHERE workspace_id = ? AND claim_token = ?").bind(Number(retry), workspaceID, token).run();
     }
   }
 }

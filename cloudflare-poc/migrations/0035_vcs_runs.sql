@@ -66,6 +66,8 @@ CREATE TABLE vcs_pull_heads (
   repository TEXT NOT NULL,
   pull_number INTEGER NOT NULL,
   head_sha TEXT NOT NULL,
+  comment_lease TEXT,
+  comment_lease_until INTEGER,
   PRIMARY KEY (connection_id, repository, pull_number)
 );
 

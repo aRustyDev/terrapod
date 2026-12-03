@@ -16,7 +16,7 @@ test('tracked checks are claimed once, cancellation preserves results, actual ap
  const run=db.prepare('SELECT * FROM managed_runs').get(); assert.equal(run.plan_only,1); assert.equal(run.runner_policy,'either'); assert.equal(db.prepare('SELECT count(*) n FROM drift_runs').get().n,1);
  db.prepare("UPDATE managed_runs SET status='applied',has_changes=1 WHERE id=?").run(run.id); assert.equal((await driftAttributes(env,'w'))['drift-status'],'drifted');
  db.exec('UPDATE workspace_drift SET next_check_at=0'); await scheduleDrift(env,resolve); const next=db.prepare("SELECT id FROM managed_runs WHERE status='queued'").get(); db.prepare("UPDATE managed_runs SET status='cancelled' WHERE id=?").run(next.id); assert.equal((await driftAttributes(env,'w'))['drift-status'],'drifted');
- db.exec("INSERT INTO managed_runs(id,workspace_id,actor,status,created_at,updated_at,plan_only) VALUES('apply','w','a','applying',1,1,0); UPDATE managed_runs SET status='applied' WHERE id='apply'"); assert.equal((await driftAttributes(env,'w'))['drift-status'],null); db.close();
+ db.exec("INSERT INTO managed_runs(id,workspace_id,actor,status,created_at,updated_at,plan_only) VALUES('apply','w','a','applying',1,1,0); UPDATE managed_runs SET status='applied' WHERE id='apply'"); assert.equal((await driftAttributes(env,'w'))['drift-status'],'no_drift'); db.close();
 });
 test('busy, missing state and missing applied source do not create runs',async()=>{
  const {db,env}=await fixture(); await setDriftSettings(env,'w',true,300); const resolve=async()=>({id:'cv',commit:null,branch:null});

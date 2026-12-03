@@ -19,14 +19,14 @@ CREATE TRIGGER drift_run_result AFTER UPDATE OF status ON managed_runs
 WHEN OLD.status <> NEW.status AND NEW.status IN ('applied','failed','state_diverged')
   AND EXISTS (SELECT 1 FROM drift_runs WHERE run_id = NEW.id)
 BEGIN
-  UPDATE workspace_drift SET status = CASE WHEN NEW.status <> 'applied' OR NEW.has_changes IS NULL THEN 'errored'
-    WHEN NEW.has_changes = 1 THEN 'drifted' ELSE 'no_drift' END,
+  UPDATE workspace_drift SET status = CASE WHEN NEW.status <> 'applied' THEN 'errored'
+    WHEN NEW.has_changes IS NOT 0 THEN 'drifted' ELSE 'no_drift' END,
     latest_run_id = NEW.id, checked_at = unixepoch()
   WHERE workspace_id = NEW.workspace_id;
 END;
 CREATE TRIGGER drift_clear_after_apply AFTER UPDATE OF status ON managed_runs
 WHEN OLD.status = 'applying' AND NEW.status = 'applied' AND NEW.plan_only = 0
 BEGIN
-  UPDATE workspace_drift SET status = NULL, latest_run_id = NULL, checked_at = NULL
+  UPDATE workspace_drift SET status = 'no_drift', latest_run_id = NULL, checked_at = unixepoch()
   WHERE workspace_id = NEW.workspace_id;
 END;

@@ -243,7 +243,7 @@ async function pollBinding(env: VcsEnv, bound: Binding) {
     }
   }
   for (const pr of pulls) {
-    await env.DB.prepare("INSERT INTO vcs_pull_heads SELECT ?,?,?,? FROM vcs_workspace_bindings" +
+    await env.DB.prepare("INSERT INTO vcs_pull_heads (connection_id,repository,pull_number,head_sha) SELECT ?,?,?,? FROM vcs_workspace_bindings" +
       " WHERE workspace_id=? AND revision=? AND lease=? AND lease_until>unixepoch() ON CONFLICT DO UPDATE SET head_sha=excluded.head_sha")
       .bind(bound.connection_id, bound.repository, pr.number, pr.headSha, bound.workspace_id, bound.revision, bound.lease).run();
     const changed = pr.headSha === head ? [] : await provider.compare(bound.repository, head, pr.headSha);
@@ -348,6 +348,41 @@ interface StatusRow {
   discarded: number;
   plan_only: number;
 }
+
+async function publishPullSummary(env: VcsEnv, provider: Awaited<ReturnType<typeof providerFor>>, run: StatusRow, lease: string) {
+  const target = [run.connection_id,run.repository,run.pull_number];
+  const key = "connection_id=? AND repository=? AND pull_number=?";
+  const held = await env.DB.prepare("UPDATE vcs_pull_heads SET comment_lease=?,comment_lease_until=unixepoch()+60 WHERE " +
+    key + " AND head_sha=? AND (comment_lease_until IS NULL OR comment_lease_until<=unixepoch()) RETURNING head_sha")
+    .bind(lease,...target,run.commit_sha).first();
+  if (!held) {
+    const head = await env.DB.prepare("SELECT head_sha FROM vcs_pull_heads WHERE " + key).bind(...target).first<{head_sha:string}>();
+    if (head?.head_sha === run.commit_sha) throw new Error("Pull status is already being published");
+    return;
+  }
+  try {
+    const runs = await env.DB.prepare("SELECT s.*,r.status,r.discarded,r.plan_only FROM vcs_run_status s JOIN managed_runs r ON r.id=s.run_id" +
+      " WHERE s.connection_id=? AND s.repository=? AND s.pull_number=? AND s.commit_sha=? ORDER BY s.context LIMIT 100")
+      .bind(...target,run.commit_sha).all<StatusRow>();
+    await provider.comment(run.repository,run.pull_number!,
+      ["### TerraPod plans", ...runs.results.map(row => "- " + row.context + " · " + commitStatus(row).description)].join("\n"));
+    const undecided = await env.DB.prepare("SELECT 1 FROM vcs_workspace_bindings b JOIN workspaces w ON w.id=b.workspace_id" +
+      " WHERE b.connection_id=? AND b.repository=? AND w.deleted_at IS NULL AND NOT EXISTS (" +
+      " SELECT 1 FROM vcs_run_decisions d WHERE d.workspace_id=b.workspace_id AND d.binding_revision=b.revision" +
+      " AND d.lane=? AND d.commit_sha=?) LIMIT 1")
+      .bind(run.connection_id,run.repository,"pull:"+run.pull_number,run.commit_sha).first();
+    const failed = runs.results.some(row => commitStatus(row).state === "failure");
+    const complete = !undecided && runs.results.every(row => commitStatus(row).state === "success");
+    await provider.setStatus(run.repository,run.commit_sha,{context:"terrapod/plan",
+      state:failed ? "failure" : complete ? "success" : "pending",
+      description:failed ? "A plan failed" : complete ? "Affected plans finished" : "Waiting for plans"});
+    await provider.setStatus(run.repository,run.commit_sha,{context:"terrapod/policy",state:"pending",
+      description:"Fixture policy evaluation unavailable"});
+  } finally {
+    await env.DB.prepare("UPDATE vcs_pull_heads SET comment_lease=NULL,comment_lease_until=NULL WHERE " +
+      key + " AND comment_lease=?").bind(...target,lease).run();
+  }
+}
 function commitStatus(row: StatusRow) {
   switch (row.status) {
     case "queued": return {state:"pending",description:"Waiting for runner"} as const;
@@ -381,24 +416,7 @@ export async function publishVcsStatuses(env: VcsEnv): Promise<void> {
       const provider = await providerFor(env,current.connection_id,current.repository);
       await provider.setStatus(current.repository,current.commit_sha,{...commitStatus(current),context:current.context,
         targetUrl:env.PUBLIC_URL && new URL("/api/tfe/v2/runs/"+current.run_id,env.PUBLIC_URL).href});
-      if (current.pull_number !== null) {
-        const head = await env.DB.prepare("SELECT head_sha FROM vcs_pull_heads WHERE connection_id=? AND repository=? AND pull_number=?")
-          .bind(current.connection_id,current.repository,current.pull_number).first<{head_sha:string}>();
-        if (head?.head_sha === current.commit_sha) {
-          const runs = await env.DB.prepare("SELECT s.*,r.status,r.discarded,r.plan_only FROM vcs_run_status s JOIN managed_runs r ON r.id=s.run_id" +
-            " WHERE s.connection_id=? AND s.repository=? AND s.pull_number=? AND s.commit_sha=? ORDER BY s.context LIMIT 100")
-            .bind(current.connection_id,current.repository,current.pull_number,current.commit_sha).all<StatusRow>();
-          await provider.comment(current.repository,current.pull_number,
-            ["### TerraPod plans", ...runs.results.map(run => "- " + run.context + " · " + commitStatus(run).description)].join("\n"));
-          const failed = runs.results.some(run => commitStatus(run).state === "failure");
-          const complete = runs.results.every(run => commitStatus(run).state === "success");
-          await provider.setStatus(current.repository,current.commit_sha,{context:"terrapod/plan",
-            state:failed ? "failure" : complete ? "success" : "pending",
-            description:failed ? "A plan failed" : complete ? "Affected plans finished" : "Waiting for plans"});
-          await provider.setStatus(current.repository,current.commit_sha,{context:"terrapod/policy",state:"pending",
-            description:"Fixture policy evaluation unavailable"});
-        }
-      }
+      if (current.pull_number !== null) await publishPullSummary(env,provider,current,lease);
       generation = current.generation;
     } catch {
       console.error(JSON.stringify({event:"vcs.status_failed",run:row.run_id}));
