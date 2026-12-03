@@ -23,16 +23,17 @@ function setup() {
   const db = new DatabaseSync(':memory:');
   db.exec(requireSQL);
   const objects = new Map();
+  const failures = { afterInsert: false, beforeInsert: false, read: false };
   const env = { DB: { prepare(sql) { return { bind(...args) { return {
-    async first() { return db.prepare(sql).get(...args) ?? null; },
+    async first() { if (failures.read && sql.includes('SELECT * FROM registry_module_versions')) throw new Error('read failed'); return db.prepare(sql).get(...args) ?? null; },
     async all() { return { results: db.prepare(sql).all(...args) }; },
-    async run() { return { meta: { changes: Number(db.prepare(sql).run(...args).changes) } }; },
+    async run() { if (failures.beforeInsert && sql.includes('INSERT OR IGNORE INTO registry_module_versions')) throw new Error('write failed'); const changes = Number(db.prepare(sql).run(...args).changes); if (failures.afterInsert && sql.includes('INSERT OR IGNORE INTO registry_module_versions')) throw new Error('response lost'); return { meta: { changes } }; },
   }; }, async all() { return { results: db.prepare(sql).all() }; } }; } }, ARTIFACTS: { objects, async delete(key) { objects.delete(key); } } };
   const call = async (path, method = 'GET', body, auth = 'alice|write|{}') => {
     const req = new Request(`https://registry.example${path}`, { method, headers: { authorization: auth }, ...(body === undefined ? {} : { body }) });
     try { return await moduleRoutes(req, env); } catch (e) { return new Response(e.message, { status: e.status || 500 }); }
   };
-  return { call, objects };
+  return { call, objects, failures };
 }
 const requireSQL = await readFile(join(dir, '../migrations/0010_modules.sql'), 'utf8');
 const base = '/api/v1/registry-modules/private/default/vpc/aws';
@@ -59,4 +60,35 @@ test('label and owner restrictions prevent unauthorized access or publishing', a
   assert.equal((await call(base, 'GET', undefined, 'bob|read|{"team":"other"}')).status, 404);
   assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', 'x', 'bob|write|{}')).status, 403);
   assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', 'x', 'bob|write|{"team":"platform"}')).status, 200);
+});
+
+
+test('versions are ordered by semantic precedence', async () => {
+  const { call } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  for (const v of ['1.9.0', '1.10.0-rc.2', '1.10.0-rc.10', '1.10.0', '2.0.0']) assert.equal((await call(`${base}/versions/${v}/upload`, 'PUT', 'x')).status, 200);
+  const list = await call('/api/v2/registry/modules/default/vpc/aws/versions');
+  assert.deepEqual((await list.json()).modules[0].versions.map(v => v.version), ['2.0.0', '1.10.0', '1.10.0-rc.10', '1.10.0-rc.2', '1.9.0']);
+});
+
+test('a lost database response never deletes a committed object', async () => {
+  const { call, objects, failures } = setup();
+  await call('/api/v1/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  failures.afterInsert = true;
+  assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', 'x')).status, 200);
+  assert.equal(objects.size, 1);
+  failures.read = true;
+  assert.equal((await call(`${base}/versions/1.0.1/upload`, 'PUT', 'x')).status, 500);
+  assert.equal(objects.size, 2);
+  failures.read = false;
+  const result = await call('/api/v2/registry/modules/default/vpc/aws/1.0.1/download');
+  assert.equal(result.status, 204);
+});
+
+test('an uncertain uncommitted write retains its candidate', async () => {
+  const { call, objects, failures } = setup();
+  await call('/api/v2/registry-modules', 'POST', JSON.stringify({ data: { attributes: { name: 'vpc', provider: 'aws' } } }));
+  failures.beforeInsert = true;
+  assert.equal((await call(`${base}/versions/1.0.0/upload`, 'PUT', 'x')).status, 500);
+  assert.equal(objects.size, 1);
 });

@@ -18,7 +18,7 @@ function moduleJSON(m: Module, versions: Version[], actor: Actor) {
   const canWrite = allowed(actor, m, true);
   return { id: m.id, type: 'registry-modules', attributes: { name: m.name, namespace: m.namespace, provider: m.provider,
     status: versions.length ? 'setup_complete' : 'pending', labels: JSON.parse(m.labels), 'owner-email': m.owner,
-    source: 'manual', 'version-statuses': versions.map(v => ({ version: v.version, status: 'uploaded', 'interface-error': null })),
+    source: 'upload', 'vcs-connection-id': null, 'vcs-repo-url': '', 'vcs-branch': '', 'vcs-tag-pattern': 'v*', 'vcs-last-tag': '', subdirectory: '', 'version-statuses': versions.map(v => ({ version: v.version, status: 'uploaded', 'vcs-commit-sha': '', 'vcs-tag': '', 'interface-error': null })),
     'created-at': m.created_at, 'updated-at': m.created_at,
     permissions: { 'can-update': actor.role === 'admin' || m.owner === actor.id, 'can-destroy': actor.role === 'admin' || m.owner === actor.id, 'can-create-version': canWrite } }, relationships: {} };
 }
@@ -28,9 +28,32 @@ async function readJSON(req: Request): Promise<any> {
 async function getModule(env: RegistryEnv, name: string, provider: string, namespace = 'default'): Promise<Module | null> {
   return env.DB.prepare('SELECT * FROM registry_modules WHERE namespace = ? AND name = ? AND provider = ?').bind(namespace, name, provider).first<Module>();
 }
+// SemVer precedence ignores build metadata; release versions sort above prereleases.
+function compareVersions(a: Version, b: Version): number {
+  const parse = (v: string) => {
+    const [coreAndPre] = v.split('+');
+    const dash = coreAndPre.indexOf('-');
+    const core = dash < 0 ? coreAndPre : coreAndPre.slice(0, dash);
+    const pre = dash < 0 ? undefined : coreAndPre.slice(dash + 1);
+    return { core: core.split('.').map(n => BigInt(n)), pre: pre?.split('.') };
+  };
+  const x = parse(a.version), y = parse(b.version);
+  for (let i = 0; i < 3; i++) if (x.core[i] !== y.core[i]) return x.core[i] > y.core[i] ? -1 : 1;
+  if (!x.pre || !y.pre) return x.pre ? 1 : y.pre ? -1 : 0;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    if (x.pre[i] === undefined) return 1;
+    if (y.pre[i] === undefined) return -1;
+    if (x.pre[i] === y.pre[i]) continue;
+    const xn = /^\d+$/.test(x.pre[i]), yn = /^\d+$/.test(y.pre[i]);
+    if (xn && yn) return BigInt(x.pre[i]) > BigInt(y.pre[i]) ? -1 : 1;
+    if (xn !== yn) return xn ? 1 : -1;
+    return x.pre[i] > y.pre[i] ? -1 : 1;
+  }
+  return 0;
+}
 async function versions(env: RegistryEnv, id: string): Promise<Version[]> {
   const result = await env.DB.prepare('SELECT * FROM registry_module_versions WHERE module_id = ? ORDER BY created_at DESC').bind(id).all<Version>();
-  return result.results;
+  return result.results.sort(compareVersions);
 }
 function requireModule(m: Module | null, actor: Actor, write = false): Module {
   if (!m || !allowed(actor, m, false)) throw new HttpError(404, 'Module not found');
@@ -41,7 +64,7 @@ function requireModule(m: Module | null, actor: Actor, write = false): Module {
 export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<Response | null> {
   const path = new URL(request.url).pathname;
   const cli = path.match(/^\/api\/(?:v2|tfe\/v2)\/registry\/modules\/([^/]+)\/([^/]+)\/([^/]+)\/(versions|([^/]+)\/download)$/);
-  const management = path.match(/^\/api\/(?:v1|terrapod\/v1)\/registry-modules(?:\/private\/default\/([^/]+)\/([^/]+)(?:\/versions\/([^/]+)\/upload)?)?$/);
+  const management = path.match(/^\/api\/(?:v1|v2|terrapod\/v1)\/registry-modules(?:\/private\/default\/([^/]+)\/([^/]+)(?:\/versions\/([^/]+)\/upload)?)?$/);
   if (!cli && !management) return null;
   const actor = await principal(request, env, 'bearer');
   if (cli && request.method === 'GET') {
@@ -85,10 +108,26 @@ export async function moduleRoutes(request: Request, env: RegistryEnv): Promise<
     if (!staged.size) { await env.ARTIFACTS.delete(key); throw new HttpError(400, 'Empty request body'); }
     const id = `modver-${crypto.randomUUID()}`;
     const created = new Date().toISOString();
+    let inserted;
     try {
-      const inserted = await env.DB.prepare('INSERT OR IGNORE INTO registry_module_versions (id, module_id, version, object_key, sha256, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, m.id, version, key, staged.sha256, staged.size, created).run();
-      if (!inserted.meta.changes) throw new HttpError(409, 'Version already published');
-    } catch (e) { await env.ARTIFACTS.delete(key); throw e; }
+      inserted = await env.DB.prepare('INSERT OR IGNORE INTO registry_module_versions (id, module_id, version, object_key, sha256, size, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, m.id, version, key, staged.sha256, staged.size, created).run();
+    } catch (error) {
+      // The write may have committed even if D1 lost its response. Never remove
+      // the candidate unless a subsequent read proves another publisher won.
+      let winner: Version | null;
+      try {
+        winner = await env.DB.prepare('SELECT * FROM registry_module_versions WHERE module_id = ? AND version = ?').bind(m.id, version).first<Version>();
+      } catch { throw error; }
+      if (winner?.id === id && winner.object_key === key) {
+        return json({ data: { id, type: 'registry-module-versions', attributes: { version, status: 'uploaded', 'created-at': created, 'interface-error': null } } });
+      }
+      if (winner && winner.object_key !== key) await env.ARTIFACTS.delete(key);
+      throw error;
+    }
+    if (!inserted.meta.changes) {
+      await env.ARTIFACTS.delete(key);
+      throw new HttpError(409, 'Version already published');
+    }
     return json({ data: { id, type: 'registry-module-versions', attributes: { version, status: 'uploaded', 'created-at': created, 'interface-error': null } } });
   }
   return null;
