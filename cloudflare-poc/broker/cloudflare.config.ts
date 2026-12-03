@@ -1,8 +1,9 @@
 import { bindings, defineConfig, defineContainer, exports } from "cf/config";
+import { sopsFixture } from "../deploy/sops-fixture-config.ts";
 import { qualification } from "../deploy/qualification-config.ts";
 
 export default defineConfig(({ mode }) => {
-  const prefix = qualification(mode)?.prefix ?? (["poc-scale", "poc-scale-sso", "poc-scale-qual", "poc-scale-qual-sso"].includes(mode ?? "") ? "terrapod-phase1-scale" : ["poc", "poc-spectrum", "poc-spectrum-sso"].includes(mode ?? "") ? "terrapod-poc" : "terrapod");
+  const prefix = sopsFixture(mode)?.prefix ?? qualification(mode)?.prefix ?? (["poc-scale", "poc-scale-sso", "poc-scale-qual", "poc-scale-qual-sso"].includes(mode ?? "") ? "terrapod-phase1-scale" : ["poc", "poc-spectrum", "poc-spectrum-sso"].includes(mode ?? "") ? "terrapod-poc" : "terrapod");
   const worker = prefix + "-key-broker";
   const sops = defineContainer({
     name: prefix + "-sops-helper",

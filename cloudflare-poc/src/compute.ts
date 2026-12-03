@@ -1,9 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { equalSecret } from "./http";
+import { fixtureConfigurationUpload, fixtureStateUpload } from "./sops-fixture-paths";
 
 interface ComputeEnv {
   GATEWAY: DurableObjectNamespace<GatewayContainer>;
   RUNNER: DurableObjectNamespace<RunnerContainer>;
+  FIXTURE_GATEWAY?: DurableObjectNamespace<FixtureGateway>;
   CONTROL_URL: string;
   TRANSFER_TOKEN: string;
   RUNNER_TOKEN: string;
@@ -140,6 +142,43 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
   }
 }
 
+// The workers.dev fixture terminates TLS at the Worker and uses the private
+// Container HTTP port for short, signed uploads.
+export class FixtureGateway extends DurableObject<ComputeEnv> {
+  async fetch(request: Request): Promise<Response> {
+    const container = this.ctx.container;
+    if (!container) return new Response(null, { status: 503 });
+    await this.ctx.blockConcurrencyWhile(async () => {
+      if (!container.running) {
+        container.start({ enableInternet: true, env: {
+          TP_CONTROL_URL: this.env.CONTROL_URL,
+          TP_TRANSFER_TOKEN: this.env.TRANSFER_TOKEN,
+          TP_LISTEN: "0.0.0.0:8080",
+          // Enable the transfer binary’s same-origin staging path. The
+          // deployment config supplies an HTTPS control origin.
+          TP_ALLOW_LOCAL_HTTP: "true",
+        } });
+        await container.setInactivityTimeout(60_000);
+      }
+    });
+    const port = container.getTcpPort(gatewayInternalPort);
+    for (let attempt = 0; attempt < 40; attempt++) {
+      let ready = false;
+      try {
+        const probe = await port.fetch("http://container/healthz", { signal: AbortSignal.timeout(1000) });
+        ready = probe.status === 204;
+        await probe.body?.cancel();
+      } catch { /* Retry only the health probe. */ }
+      if (ready) {
+        const url = new URL(request.url);
+        return port.fetch("http://container" + url.pathname + url.search, { method: "PUT", body: request.body });
+      }
+      await scheduler.wait(250);
+    }
+    return new Response(null, { status: 503 });
+  }
+}
+
 export class RunnerContainer extends DurableObject<ComputeEnv> {
   async schedule(assignment: Assignment): Promise<void> {
     if (this.env.MAINTENANCE_MODE === "true") throw new Error("Compute is in maintenance");
@@ -211,6 +250,13 @@ export default {
     if (env.MAINTENANCE_MODE === "true" && pathname !== "/gateway/status" &&
         !/^\/run\/run-[a-f0-9-]{36}\/(?:plan|apply)\/stop$/.test(pathname)) {
       return new Response(null, { status: 503, headers: { "retry-after": "60" } });
+    }
+    if (env.FIXTURE_GATEWAY && request.method === "PUT" &&
+        (fixtureStateUpload.test(pathname) || fixtureConfigurationUpload.test(pathname))) {
+      if (!env.TRANSFER_TOKEN || !equalSecret(request.headers.get("X-Terrapod-Internal") ?? "", env.TRANSFER_TOKEN)) {
+        return new Response(null, { status: 403 });
+      }
+      return env.FIXTURE_GATEWAY.getByName("fixture-gateway").fetch(request);
     }
     if (/^\/api\/(?:v1|terrapod\/v1)\/state-versions\/sv-[a-f0-9-]{36}\/actions\/rollback$/.test(pathname)) {
       if (env.OPERATOR_STATE_ENABLED !== "true" || request.method !== "POST" || request.headers.get("X-Terrapod-Internal") !== env.TRANSFER_TOKEN) return new Response(null, { status: 403 });

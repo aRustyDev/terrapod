@@ -291,7 +291,7 @@ function grant(env: ControlEnv, purpose: string, key: string, expires: number): 
   return expires + "." + signature(env, purpose, key, expires);
 }
 
-function verifyGrant(env: ControlEnv, purpose: string, key: string, token: unknown): number {
+export function verifyGrant(env: ControlEnv, purpose: string, key: string, token: unknown): number {
   if (typeof token !== "string" || !/^\d{10}\.[A-Za-z0-9_-]{43}$/.test(token)) {
     throw new HttpError(403, "Invalid transfer grant");
   }
