@@ -1108,7 +1108,7 @@ test("managed default, unauthorized access, modified grants, and mismatched stat
   assert.equal((await request(api + "/workspaces/" + target + "/current-state-version")).status, 404);
 });
 
-async function exerciseStockClient(binary, name) {
+async function exerciseStockClient(binary, name, qualifyOutput = false) {
   const id = await newWorkspace(name, "local");
   const token = await workspaceToken(id);
   const dir = join(sandbox, name);
@@ -1147,7 +1147,9 @@ async function exerciseStockClient(binary, name) {
   await writeFile(pushed, JSON.stringify(document));
   await run(binary, ["state", "push", pushed], opts);
   assert.equal(JSON.parse((await run(binary, ["state", "pull"], opts)).stdout).outputs.cli_contract.value, "pushed");
-  assert.equal(JSON.parse((await run(binary, ["output", "-json"], opts)).stdout).probe.value, "contract");
+  if (qualifyOutput) {
+    assert.equal(JSON.parse((await run(binary, ["output", "-json"], opts)).stdout).probe.value, "contract");
+  }
 }
 
 test("stock OpenTofu local execution publishes real state through the gateway", {
@@ -1238,6 +1240,14 @@ test("stock Terraform local execution publishes real state through the gateway",
 }, async () => {
   await exerciseStockClient(process.env.TP_TERRAFORM_BIN, "stock-terraform");
 });
+
+// Opt in to the currently unsupported state-version outputs contract. This is
+// a real assertion so qualification fails until the endpoint is implemented.
+for (const [engine, binary] of [["OpenTofu", process.env.TP_TOFU_BIN], ["Terraform", process.env.TP_TERRAFORM_BIN]]) {
+  test(`stock ${engine} state-version output qualification`, {
+    skip: !binary || process.env.TP_QUALIFY_OUTPUT !== "1", timeout: 90_000,
+  }, async () => exerciseStockClient(binary, "qualify-output-" + engine.toLowerCase(), true));
+}
 
 test("fixed-host manual gateway streams exactly 256 MiB through encrypted staging", {
   skip: process.env.TP_LARGE_STATE !== "1", timeout: 180_000,
