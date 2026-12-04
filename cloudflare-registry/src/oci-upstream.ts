@@ -1,3 +1,4 @@
+import { rejectUpstream } from './oci-diagnostics';
 import { Buffer } from 'node:buffer';
 import { sealed, upstreamFetch, type RegistryEnv } from './core';
 
@@ -90,7 +91,7 @@ export function ociUpstream(env: RegistryEnv, registry: URL, repository: string)
       if (realmBasic) tokenHeaders.set('Authorization',realmBasic);
       const tokenResponse = await transport(realm, tokenHeaders);
       // Never follow token-service redirects or leak credentials to their target.
-      if (tokenResponse.status !== 200) { await discard(tokenResponse); throw new Error('Token service rejected request'); }
+      if (tokenResponse.status !== 200) await rejectUpstream('token',tokenResponse);
       const reader = tokenResponse.body?.getReader();
       const chunks: Uint8Array[] = []; let length = 0;
       try { while (reader) { const part = await reader.read(); if (part.done) break; length += part.value.byteLength; if (length > 65536) throw new Error('Token response too large'); chunks.push(part.value); } }

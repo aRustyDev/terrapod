@@ -1,3 +1,4 @@
+import { UpstreamResponseError, rejectUpstream } from './oci-diagnostics';
 import { principal, stageBody, downloadURL, sealed, type RegistryEnv } from './core';
 import { ociUpstream } from './oci-upstream';
 
@@ -189,9 +190,9 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
     if (kind === 'manifest' && media && media !== image && media !== index) fail(400,'UNSUPPORTED','upstream manifest media type unsupported');
     if (kind === 'blob' && (size === undefined || size > 512 * 1024 * 1024)) fail(400,'MANIFEST_INVALID','upstream blob exceeds limit');
     const fetched = await fetchUpstream(upstream(`${kind === 'manifest' ? 'manifests' : 'blobs'}/${ref}`), kind === 'manifest' ? {headers:{Accept:`${image}, ${index}`}} : undefined);
-    if (fetched.status !== 200) fail(400,'UNSUPPORTED','upstream content unavailable or unsupported');
+    if (fetched.status !== 200) await rejectUpstream(kind,fetched);
     const responseMedia = (fetched.headers.get('content-type') || '').split(';',1)[0].trim();
-    if (kind === 'manifest' && ((responseMedia !== image && responseMedia !== index) || (media && responseMedia !== media))) fail(400,'UNSUPPORTED','upstream manifest media type unsupported');
+    if (kind === 'manifest' && ((responseMedia !== image && responseMedia !== index) || (media && responseMedia !== media))) await rejectUpstream('manifest',fetched);
     const key = `oci/mirrors/${crypto.randomUUID()}`;
     const remaining = maxManifestBytes - manifestBytes;
     if (kind === 'manifest' && (remaining <= 0 || (size !== undefined && size > remaining))) fail(400,'MANIFEST_INVALID','upstream manifests exceed aggregate limit');
@@ -246,7 +247,7 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
     const result = await env.DB.batch(statements);
     for (let i=0; i<candidates.length; i++) if (!changes(result[i+2])) await env.ARTIFACTS.delete(candidates[i].key).catch(() => {});
   } catch (e) {
-    if (e instanceof OCIError) throw e;
+    if (e instanceof OCIError || e instanceof UpstreamResponseError) throw e;
     fail(400,'UNSUPPORTED','upstream image could not be verified or fetched');
   } finally {
     if (!publishAttempted) await Promise.allSettled(candidates.map(c => env.ARTIFACTS.delete(c.key)));
@@ -276,7 +277,7 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
     const repo = name.split('/').slice(1).join('/');
     const fetchUpstream = ociUpstream(env, origin, repo);
     const remote = await fetchUpstream(new URL(`/v2/${repo}/manifests/${tag}`, origin), {headers:{Accept:'application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json'}});
-    if (remote.status !== 200 || !['application/vnd.oci.image.manifest.v1+json','application/vnd.oci.image.index.v1+json'].includes((remote.headers.get('content-type') || '').split(';',1)[0].trim())) fail(400,'UNSUPPORTED','upstream tag unavailable or unsupported');
+    if (remote.status !== 200 || !['application/vnd.oci.image.manifest.v1+json','application/vnd.oci.image.index.v1+json'].includes((remote.headers.get('content-type') || '').split(';',1)[0].trim())) await rejectUpstream('tag',remote);
     const staged = await stageBody(remote.body, env.STAGING, key, {maxBytes:MAX_MANIFEST});
     const digest = `sha256:${staged.sha256}`;
     const advertised = remote.headers.get('docker-content-digest');
@@ -428,6 +429,7 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
     }
     fail(405, 'UNSUPPORTED', 'the operation is not supported');
   } catch (e) {
+    if (e instanceof UpstreamResponseError) return json(400, { errors: [{ code: 'UNSUPPORTED', message: e.message, detail: e.detail }] });
     if (e instanceof OCIError) return json(e.status, { errors: [{ code: e.code, message: e.message }] }, e.status === 401 ? { 'WWW-Authenticate': 'Basic realm="terrapod"' } : {});
     return json(500, { errors: [{ code: 'UNKNOWN', message: 'registry operation failed' }] });
   }
