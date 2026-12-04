@@ -6,6 +6,7 @@ interface ComputeEnv {
   GATEWAY: DurableObjectNamespace<GatewayContainer>;
   RUNNER: DurableObjectNamespace<RunnerContainer>;
   CONTROL_URL: string;
+  TRANSFER_URL?: string;
   TRANSFER_TOKEN: string;
   RUNNER_TOKEN: string;
   FIXTURE_HTTP_TRANSFERS?: string;
@@ -182,6 +183,7 @@ export class RunnerContainer extends DurableObject<ComputeEnv> {
     if (container.running) return;
     container.start({ enableInternet: true, env: {
       TP_CONTROL_URL: this.env.CONTROL_URL,
+      TP_TRANSFER_URL: this.env.TRANSFER_URL ?? this.env.CONTROL_URL,
       TP_RUNNER_TOKEN: this.env.RUNNER_TOKEN,
       TP_RUN_ID: assignment.run,
       TP_RUN_PHASE: assignment.phase,
