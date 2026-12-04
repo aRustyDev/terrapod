@@ -8,58 +8,170 @@ declare global {
   }
 }
 
-// The transfer service validates the document before commit. Extract its root
-// outputs member while consuming all frames so every authentication tag is checked.
+// The transfer service validates the document before commit. Consume every
+// frame so extraction checks every authentication tag.
 export async function rootOutputs(stream: ReadableStream<Uint8Array>, limit = 16 * 1024 * 1024): Promise<unknown> {
-  const reader = stream.getReader(), decoder = new TextDecoder("utf-8", { fatal: true });
-  let state = "root", key = "", quote = false, escape = false, depth = 0, started = false, stringValue = false;
-  let capture = false, chunks: string[] = [], size = 0, result: unknown;
-  const append = (part: string) => { size += part.length; if (size > limit) throw new HttpError(413, "State outputs are too large"); chunks.push(part); };
-  const finish = () => {
-    if (capture) {
+  type Phase = "root" | "key" | "colon" | "value" | "after" | "done";
+  const reader = stream.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let phase: Phase = "root";
+  let key = "";
+  let inString = false;
+  let escaped = false;
+  let depth = 0;
+  let valueStarted = false;
+  let stringValue = false;
+  let capturing = false;
+  let chunks: string[] = [];
+  let size = 0;
+  let result: unknown;
+
+  function append(part: string) {
+    size += part.length;
+    if (size > limit) throw new HttpError(413, "State outputs are too large");
+    chunks.push(part);
+  }
+
+  function finishValue() {
+    if (capturing) {
       result = JSON.parse(chunks.join(""), (_key, value, context) =>
         typeof value === "number" && context?.source ? JSON.rawJSON(context.source) : value);
-      chunks = []; size = 0;
+      chunks = [];
+      size = 0;
     }
-    capture = false; started = false; stringValue = false; state = "after";
-  };
-  const scan = (text: string) => {
-    let segment = capture ? 0 : -1;
+    capturing = false;
+    valueStarted = false;
+    stringValue = false;
+    phase = "after";
+  }
+
+  function scan(text: string) {
+    let segment = capturing ? 0 : -1;
     for (let i = 0; i < text.length; i++) {
-      const c = text[i];
-      if (state === "root") { if (/\s/.test(c)) continue; if (c !== "{") throw Error(); state = "key"; continue; }
-      if (state === "key") {
-        if (!quote) { if (/\s/.test(c)) continue; if (c === "}") { state = "done"; continue; } if (c !== '"') throw Error(); quote = true; key = '"'; continue; }
-        key += c; if (key.length > 65536) throw Error();
-        if (escape) escape = false; else if (c === "\\") escape = true; else if (c === '"') { quote = false; key = JSON.parse(key); state = "colon"; }
+      const char = text[i];
+      if (phase === "root") {
+        if (/\s/.test(char)) continue;
+        if (char !== "{") throw Error();
+        phase = "key";
         continue;
       }
-      if (state === "colon") { if (/\s/.test(c)) continue; if (c !== ":") throw Error(); state = "value"; continue; }
-      if (state === "after") { if (/\s/.test(c)) continue; if (c === ",") { state = "key"; continue; } if (c === "}") { state = "done"; continue; } throw Error(); }
-      if (state === "done") { if (!/\s/.test(c)) throw Error(); continue; }
-      if (!started) {
-        if (/\s/.test(c)) continue;
-        started = true; capture = key === "outputs"; if (capture) segment = i;
-        if (c === '"') { quote = true; stringValue = true; continue; }
-        if (c === "{" || c === "[") { depth = 1; continue; }
-      }
-      if (quote) {
-        if (escape) escape = false; else if (c === "\\") escape = true; else if (c === '"') {
-          quote = false;
-          if (stringValue && depth === 0) { if (capture) { append(text.slice(segment, i + 1)); segment = -1; } finish(); }
+      if (phase === "key") {
+        if (!inString) {
+          if (/\s/.test(char)) continue;
+          if (char === "}") {
+            phase = "done";
+            continue;
+          }
+          if (char !== '"') throw Error();
+          inString = true;
+          key = '"';
+          continue;
         }
-      } else if (c === '"') quote = true;
-      else if (c === "{" || c === "[") depth++;
-      else if (c === "}" || c === "]") {
-        if (depth > 0) { if (--depth === 0) { if (capture) { append(text.slice(segment, i + 1)); segment = -1; } finish(); } }
-        else { if (capture) { append(text.slice(segment, i)); segment = -1; } finish(); i--; }
-      } else if (depth === 0 && (c === "," || /\s/.test(c))) { if (capture) { append(text.slice(segment, i)); segment = -1; } finish(); i--; }
+        // Even fully escaped "outputs" fits in 64 characters. Longer root
+        // keys cannot match and need not be retained.
+        if (key.length <= 64) key += char;
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') {
+          inString = false;
+          key = key.length <= 64 ? JSON.parse(key) : "";
+          phase = "colon";
+        }
+        continue;
+      }
+      if (phase === "colon") {
+        if (/\s/.test(char)) continue;
+        if (char !== ":") throw Error();
+        phase = "value";
+        continue;
+      }
+      if (phase === "after") {
+        if (/\s/.test(char)) continue;
+        if (char === ",") {
+          phase = "key";
+          continue;
+        }
+        if (char === "}") {
+          phase = "done";
+          continue;
+        }
+        throw Error();
+      }
+      if (phase === "done") {
+        if (!/\s/.test(char)) throw Error();
+        continue;
+      }
+      if (!valueStarted) {
+        if (/\s/.test(char)) continue;
+        valueStarted = true;
+        capturing = key === "outputs";
+        if (capturing) segment = i;
+        if (char === '"') {
+          inString = true;
+          stringValue = true;
+          continue;
+        }
+        if (char === "{" || char === "[") {
+          depth = 1;
+          continue;
+        }
+      }
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === "\\") escaped = true;
+        else if (char === '"') {
+          inString = false;
+          if (stringValue && depth === 0) {
+            if (capturing) {
+              append(text.slice(segment, i + 1));
+              segment = -1;
+            }
+            finishValue();
+          }
+        }
+      } else if (char === '"') {
+        inString = true;
+      } else if (char === "{" || char === "[") {
+        depth++;
+      } else if (char === "}" || char === "]") {
+        if (depth > 0) {
+          depth--;
+          if (depth === 0) {
+            if (capturing) {
+              append(text.slice(segment, i + 1));
+              segment = -1;
+            }
+            finishValue();
+          }
+        } else {
+          if (capturing) {
+            append(text.slice(segment, i));
+            segment = -1;
+          }
+          finishValue();
+          i--;
+        }
+      } else if (depth === 0 && (char === "," || /\s/.test(char))) {
+        if (capturing) {
+          append(text.slice(segment, i));
+          segment = -1;
+        }
+        finishValue();
+        i--;
+      }
     }
-    if (capture && segment >= 0) append(text.slice(segment));
-  };
+    if (capturing && segment >= 0) append(text.slice(segment));
+  }
+
   try {
-    for (;;) { const { value, done } = await reader.read(); if (done) break; scan(decoder.decode(value, { stream: true })); }
-    scan(decoder.decode()); if (state !== "done") throw Error(); return result;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      scan(decoder.decode(value, { stream: true }));
+    }
+    scan(decoder.decode());
+    if ((phase as Phase) !== "done") throw Error();
+    return result;
   } catch (error) {
     await reader.cancel(error).catch(() => undefined);
     if (error instanceof HttpError) throw error;

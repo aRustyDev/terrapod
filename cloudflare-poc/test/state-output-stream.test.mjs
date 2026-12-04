@@ -20,3 +20,8 @@ test("streaming extraction rejects truncation and limits output size", async () 
   await assert.rejects(rootOutputs(stream('{"outputs":{"x":"12345"}}'), 4), { status: 413 });
   assert.equal(await rootOutputs(stream('{"resources":[1,2]}')), undefined);
 });
+
+test("long unrelated root keys do not prevent output extraction", async () => {
+  const document = JSON.stringify({ ["x".repeat(100000)]: 1, outputs: { answer: { value: 42 } } });
+  assert.equal(JSON.stringify(await rootOutputs(stream(document, 4096))), '{"answer":{"value":42}}');
+});
