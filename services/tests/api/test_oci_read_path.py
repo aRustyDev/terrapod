@@ -420,6 +420,7 @@ class TestPullThroughMirror:
         mirror = _repository("quay.io/prometheus/busybox")
         mirror.upstream = "quay.io"
         mirror.owner_email = None
+        mirror.labels = {"access": "everyone"}
         ensure_mirror.return_value = mirror
         resolve.return_value = _manifest()
         caps.return_value = frozenset({"registry:read"})
@@ -427,9 +428,10 @@ class TestPullThroughMirror:
         storage.get.return_value = b"{}"
 
         async with await _client(_make_app(storage=storage)) as c:
-            await c.get("/v2/quay.io/prometheus/busybox/manifests/latest", headers=_BASIC)
+            result = await c.get("/v2/quay.io/prometheus/busybox/manifests/latest", headers=_BASIC)
 
-        assert mirror.labels == {"access": "everyone"}
+        assert result.status_code == 200
+        assert caps.await_args.args[3:] == ({"access": "everyone"}, None)
 
     @patch("terrapod.services.oci.pullthrough_service.mirroring_allowed", return_value=False)
     @patch("terrapod.services.oci.pullthrough_service.resolve_upstream")

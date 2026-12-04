@@ -187,8 +187,8 @@ class TestPerNodeEncryption:
 
 class TestOpaqueColumnTypes:
     """Regression (#1132). The generic coercion path asked every column for its
-    Python type, and SQLAlchemy's base `TypeEngine` *raises* instead of
-    returning None while `TypeDecorator` does not forward the call to its impl.
+    Python type, and some SQLAlchemy types raise `NotImplementedError` while
+    `TypeDecorator` does not forward the call to its impl.
     So the first replicated class holding an `EncryptedText` column took the
     apply path down — with a credential in flight, which is the worst possible
     moment for replication to stop.
@@ -205,7 +205,12 @@ class TestOpaqueColumnTypes:
         'no coercion needed', never to an exception."""
         from sqlalchemy.types import TypeEngine
 
-        assert replication._column_python_type(TypeEngine()) is None
+        class OpaqueType(TypeEngine):
+            @property
+            def python_type(self):
+                raise NotImplementedError
+
+        assert replication._column_python_type(OpaqueType()) is None
 
     def test_coercion_still_revives_uuids_and_timestamps(self):
         """The tolerance must not have quietly disabled the coercion the path
