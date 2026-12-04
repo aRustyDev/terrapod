@@ -6,8 +6,14 @@ const [origin, archivePath, imageDigest, secretsPath] = process.argv.slice(2);
 if (!origin || !archivePath || !/^sha256:[a-f0-9]{64}$/.test(imageDigest ?? "") || !secretsPath) {
   throw new Error("Usage: node deploy/standalone-smoke.mjs ORIGIN ARCHIVE IMAGE_DIGEST SECRETS_FILE");
 }
+const staging = new URL(origin);
+if (staging.protocol !== "https:" ||
+    !/^terrapod-ansible-staging-[a-f0-9]{12}-control\.[a-z0-9-]+\.workers\.dev$/.test(staging.hostname) ||
+    staging.username || staging.password || staging.port || staging.pathname !== "/" || staging.search || staging.hash) {
+  throw new Error("Expected the dedicated Ansible staging Worker origin");
+}
 const { CONFIGURE_STAGING_TOKEN: token } = JSON.parse(await readFile(secretsPath, "utf8"));
-const client = (path, method = "GET", body) => fetch(new URL(path, origin), {
+const client = (path, method = "GET", body) => fetch(new URL(path, staging), {
   method,
   headers: { Authorization: `Bearer ${token}` },
   body,
@@ -44,7 +50,7 @@ while (Date.now() < deadline) {
     assert.ok(result.hosts.some(host => host.name === "fixture" && host.changed > 0),
       "Expected an actual changed host in the configure report");
     assert.equal(await stateVersions(), 0);
-    assert.equal((await fetch(new URL(`${route}/artifacts/log`, origin))).status, 401);
+    assert.equal((await fetch(new URL(`${route}/artifacts/log`, staging), { redirect: "error" })).status, 401);
     console.log(JSON.stringify({ workspace, run: id, status: run.status, stateVersions: 0, imageDigest }));
     process.exit(0);
   }
