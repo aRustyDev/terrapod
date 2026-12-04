@@ -1,4 +1,4 @@
-"""Read-side queries for the OCI registry (#1408).
+"""Persistence queries for the OCI registry (#1408).
 
 Kept separate from the router so the lookups can be tested without a framework,
 and so the router stays a thin translation between HTTP and these functions.
@@ -24,6 +24,7 @@ import json
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from terrapod.db.models import OCIBlob, OCIManifest, OCIRepository, OCIRepositoryBlob, OCITag
@@ -56,6 +57,33 @@ async def get_repository(db: AsyncSession, name: str) -> OCIRepository | None:
     """Look up a repository by its full name."""
     result = await db.execute(select(OCIRepository).where(OCIRepository.name == name))
     return result.scalar_one_or_none()
+
+
+async def ensure_repository(
+    db: AsyncSession, name: str, *, owner_email: str | None, upstream: str | None = None
+) -> OCIRepository:
+    """Create a missing repository while preserving the winner of concurrent requests."""
+    result = await db.execute(
+        insert(OCIRepository)
+        .values(
+            name=name,
+            owner_email=owner_email,
+            upstream=upstream,
+            labels={"access": "everyone"} if upstream is not None else {},
+        )
+        .on_conflict_do_nothing(index_elements=[OCIRepository.name])
+        .returning(OCIRepository)
+    )
+    created = result.scalar_one_or_none()
+    if created is not None:
+        return created
+
+    # PostgreSQL READ COMMITTED gives this statement a fresh snapshot after
+    # the unique index has waited for the competing insert to settle.
+    existing = await get_repository(db, name)
+    if existing is None:
+        raise RuntimeError("Concurrent repository creation left no visible repository")
+    return existing
 
 
 async def resolve_manifest(

@@ -37,7 +37,6 @@ from terrapod.api.dependencies import AuthenticatedUser, get_db
 from terrapod.auth import capabilities as cap
 from terrapod.auth.capabilities import has_capability
 from terrapod.config import settings
-from terrapod.db.models import OCIRepository
 from terrapod.logging_config import get_logger
 from terrapod.services.oci import pullthrough_service, registry_service, upload_service
 from terrapod.services.oci.auth import BASIC_CHALLENGE, authenticate_oci
@@ -122,21 +121,16 @@ async def _authorised_repository(
         # overwritten by upstream content.
         upstream = pullthrough_service.resolve_upstream(name)
         if upstream is not None and pullthrough_service.mirroring_allowed():
-            repository = await pullthrough_service.ensure_mirror_repository(db, name, upstream[0])
             # Mirrors carry `access: everyone` so the existing everyone rule
-            # grants read. They have no owner and no team, so without it only a
-            # platform admin could pull public upstream content — reusing the
-            # label mechanism rather than special-casing mirrors in the resolver.
-            repository.labels = {"access": "everyone"}
+            # grants read, while existing local repositories retain their labels.
+            repository = await pullthrough_service.ensure_mirror_repository(db, name, upstream[0])
         elif create:
             # The push path: docker push never asks for a repository to be
             # created first, so the first push makes one, owned by the pusher.
             # Freshly created and owned by this user, so the capability check
             # below will pass — but it is left to run rather than
             # short-circuited, so there is exactly one place deciding access.
-            repository = OCIRepository(name=name, owner_email=user.email or None, labels={})
-            db.add(repository)
-            await db.flush()
+            repository = await registry_service.ensure_repository(db, name, owner_email=user.email or None)
         else:
             raise OCIError(NAME_UNKNOWN, detail={"name": name})
 
