@@ -1,13 +1,16 @@
 diff --git a/cloudflare-poc/cloudflare.config.ts b/cloudflare-poc/cloudflare.config.ts
-index 881fc51..a4d416e 100644
+index 881fc51..ffe6d2a 100644
 --- a/cloudflare-poc/cloudflare.config.ts
 +++ b/cloudflare-poc/cloudflare.config.ts
-@@ -28,8 +28,10 @@ export default defineConfig(({ mode }) => {
+@@ -28,8 +28,13 @@ export default defineConfig(({ mode }) => {
        SECRET_DOCS: bindings.r2({ name: prefix + "-secrets" }),
        BROKER: bindings.worker({ worker: prefix + "-key-broker" }),
        COMPUTE: bindings.worker({ worker: prefix + "-compute" }),
 -      VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
 -      VCS_FIXTURE_KEY: bindings.secret(),
++      ...(prefix.startsWith("terrapod-obs-") && process.env.TP_FIXTURE_LISTENER_CA === "true" ? {
++        LISTENER_CA: bindings.worker({ worker: prefix + "-listener-ca" }),
++      } : {}),
 +      ...(prefix.startsWith("terrapod-vcs-") ? {
 +        VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
 +        VCS_FIXTURE_KEY: bindings.secret(),
@@ -125,15 +128,13 @@ index c0c1b5a..779f761 100644
  }
  
  async function expected(response, status, operation) {
-@@ -208,7 +222,7 @@ async function perform(lease, directory, log) {
+@@ -208,5 +222,5 @@ async function perform(lease, directory, log) {
    }
    await execute(directory, ["apply", "-no-color", "-input=false", "approved.tfplan"], lease, variables, log);
    // Preserve resulting state even if the optional log upload fails.
 -  await publishLog(path, lease.token, log).catch(() => console.error("Run log upload failed"));
 +  await publishLog(path, lease.token, log).catch(() => event("runner.log", { outcome: "failed" }));
  
-   if ((await stat(statePath)).size > 256 * 1024 * 1024) throw new Error("State exceeds TerraPod's 256 MiB upload limit");
-   if (baseline && (await stateFingerprints(statePath)).content === baseline.content) {
 @@ -274,19 +288,24 @@ if (jobToken) {
  if (claim.status !== 204) {
    await expected(claim, 200, "Claim run");
@@ -673,10 +674,18 @@ index 7db348d..50c81be 100644
    const unchanged = await admit();
    await launch();
 diff --git a/cloudflare-poc/test/fixture-profile.test.mjs b/cloudflare-poc/test/fixture-profile.test.mjs
-index 5562143..b2e9c55 100644
+index 5562143..65cdfe8 100644
 --- a/cloudflare-poc/test/fixture-profile.test.mjs
 +++ b/cloudflare-poc/test/fixture-profile.test.mjs
-@@ -14,6 +14,15 @@ test("only an explicitly named fixture is deployable, with one public Worker", (
+@@ -3,6 +3,7 @@ import { test } from "node:test";
+ import control from "../cloudflare.config.ts";
+ import broker from "../broker/cloudflare.config.ts";
+ import compute from "../compute/cloudflare.config.ts";
++import listenerCa from "../listener-ca/cloudflare.config.ts";
+ 
+ test("only an explicitly named fixture is deployable, with one public Worker", () => {
+   process.env.TP_FIXTURE_PREFIX = "terrapod-vcs-deadbeef";
+@@ -14,6 +15,42 @@ test("only an explicitly named fixture is deployable, with one public Worker", (
      assert.equal(worker.domains, undefined);
      assert.equal(worker.workersDev, config === control);
    }
@@ -692,6 +701,33 @@ index 5562143..b2e9c55 100644
    process.env.TP_FIXTURE_PREFIX = "terrapod-poc";
    assert.throws(() => control({ mode: "fixture" }));
  });
++
++test("the optional observability listener signer is private and fixture-scoped", () => {
++  const previous = process.env.TP_FIXTURE_LISTENER_CA;
++  const previousPrefix = process.env.TP_FIXTURE_PREFIX;
++  try {
++    process.env.TP_FIXTURE_PREFIX = "terrapod-obs-deadbeef";
++    delete process.env.TP_FIXTURE_LISTENER_CA;
++    assert.equal(control({ mode: "fixture" }).worker.env.LISTENER_CA, undefined);
++
++    process.env.TP_FIXTURE_LISTENER_CA = "true";
++    assert.deepEqual(control({ mode: "fixture" }).worker.env.LISTENER_CA,
++      { type: "worker", worker: "terrapod-obs-deadbeef-listener-ca" });
++    const signer = listenerCa({ mode: "fixture" }).worker;
++    assert.equal(signer.name, "terrapod-obs-deadbeef-listener-ca");
++    assert.equal(signer.workersDev, false);
++    assert.equal(signer.previewUrls, false);
++    assert.equal(signer.domains, undefined);
++
++    process.env.TP_FIXTURE_PREFIX = "terrapod-vcs-deadbeef";
++    assert.equal(control({ mode: "fixture" }).worker.env.LISTENER_CA, undefined);
++  } finally {
++    if (previous === undefined) delete process.env.TP_FIXTURE_LISTENER_CA;
++    else process.env.TP_FIXTURE_LISTENER_CA = previous;
++    if (previousPrefix === undefined) delete process.env.TP_FIXTURE_PREFIX;
++    else process.env.TP_FIXTURE_PREFIX = previousPrefix;
++  }
++});
 diff --git a/cloudflare-poc/test/observability-runtime.test.mjs b/cloudflare-poc/test/observability-runtime.test.mjs
 new file mode 100644
 index 0000000..213be7b
