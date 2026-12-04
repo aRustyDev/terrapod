@@ -60,6 +60,11 @@ export async function routeInventory(sourceDir) {
   }
  }
  const links = [
+  ['GET', '/api/v1/workspaces', 'browser.workspace-navigation'],
+  ['GET', '/api/terrapod/v1/workspace-events', 'browser.workspace-event-reconnect'],
+  ['GET', '/api/terrapod/v1/auth/providers', 'browser.local-login'],
+  ['POST', '/api/terrapod/v1/auth/local/authorize', 'browser.pkce-callback'],
+  ['POST', '/api/terrapod/v1/auth/token', 'browser.pkce-callback'],
   ['GET', '/api/tfe/v2/workspaces/{}', 'workspace.alias-by-id'],
   ['GET', '/api/v2/organizations/default/workspaces/{}', 'workspace.legacy-api-alias'],
   ['GET', '/api/tfe/v2/organizations/default/workspaces', 'workspace.pagination'],
