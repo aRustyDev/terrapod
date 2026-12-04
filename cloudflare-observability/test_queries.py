@@ -1,9 +1,11 @@
+import os
 import pathlib
 import sqlite3
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent
-MIGRATIONS = ROOT.parent / "cloudflare-poc" / "migrations"
+POC = pathlib.Path(os.environ.get("TERRAPOD_POC_ROOT", ROOT.parent / "cloudflare-poc"))
+MIGRATIONS = sorted((POC / "migrations").glob("*.sql"))
 
 
 class OperatorQueriesTest(unittest.TestCase):
@@ -12,7 +14,8 @@ class OperatorQueriesTest(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
-        for migration in sorted(MIGRATIONS.glob("*.sql")):
+        self.assertTrue(MIGRATIONS, "Set TERRAPOD_POC_ROOT to the pinned Cloudflare PoC directory")
+        for migration in MIGRATIONS:
             self.db.executescript(migration.read_text())
         self.db.executescript("""
             INSERT INTO workspaces (id, name, created_at)

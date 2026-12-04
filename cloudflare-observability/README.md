@@ -64,7 +64,7 @@ D1 durably records state commits and recovery even when telemetry is disabled or
 ### Local validation
 
 ~~~sh
-python3 cloudflare-observability/test_queries.py
+TERRAPOD_POC_ROOT=/path/to/pinned-checkout/cloudflare-poc python3 cloudflare-observability/test_queries.py
 ~~~
 
-The tests apply the actual PoC migrations to in-memory SQLite and exercise each SQL file with synthetic data. Query Builder examples require stored events from the selected Worker or Container.
+Use the checkout at `40b796445b07e56b14ffb866f16e61ccead3bb86`. The tests apply the actual PoC migrations to in-memory SQLite and exercise each SQL file with synthetic data. Query Builder examples require stored events from the selected Worker or Container.
