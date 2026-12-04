@@ -812,60 +812,836 @@
       "platforms"
     ]
   },
+  "configContractKeys": [
+    "[runners.yaml] affinity",
+    "[runners.yaml] apply_service_account_name",
+    "[runners.yaml] azure_workload_identity",
+    "[runners.yaml] ca_bundle_enabled",
+    "[runners.yaml] ca_bundle_source_path",
+    "[runners.yaml] configure.affinity",
+    "[runners.yaml] configure.node_selector",
+    "[runners.yaml] configure.tolerations",
+    "[runners.yaml] configure_no_progress_seconds",
+    "[runners.yaml] configure_retries",
+    "[runners.yaml] configure_retry_backoff_seconds",
+    "[runners.yaml] configure_service_account_name",
+    "[runners.yaml] configure_timeout_minutes",
+    "[runners.yaml] credentials_secret_name",
+    "[runners.yaml] debug_linger_seconds",
+    "[runners.yaml] default_execution_backend",
+    "[runners.yaml] default_pulumi_version",
+    "[runners.yaml] default_terraform_version",
+    "[runners.yaml] drift_max_duration_seconds",
+    "[runners.yaml] ee_startup_timeout_seconds",
+    "[runners.yaml] extra_env",
+    "[runners.yaml] extra_env_from",
+    "[runners.yaml] extra_volume_mounts",
+    "[runners.yaml] extra_volumes",
+    "[runners.yaml] go_sumdb",
+    "[runners.yaml] health_port",
+    "[runners.yaml] heartbeat_interval",
+    "[runners.yaml] hooks_enabled",
+    "[runners.yaml] host_aliases",
+    "[runners.yaml] image.pull_policy",
+    "[runners.yaml] image.repository",
+    "[runners.yaml] image.tag",
+    "[runners.yaml] image_pull_secrets",
+    "[runners.yaml] launch_timeout_seconds",
+    "[runners.yaml] lifecycle_destroy_retries",
+    "[runners.yaml] lifecycle_destroy_retry_backoff_seconds",
+    "[runners.yaml] listener_cert_ttl_seconds",
+    "[runners.yaml] listener_name",
+    "[runners.yaml] listener_namespace",
+    "[runners.yaml] max_concurrent",
+    "[runners.yaml] max_token_ttl_seconds",
+    "[runners.yaml] node_selector",
+    "[runners.yaml] pod_annotations",
+    "[runners.yaml] pod_security_context",
+    "[runners.yaml] poll_interval",
+    "[runners.yaml] priority_class_name",
+    "[runners.yaml] proxy.http_proxy",
+    "[runners.yaml] proxy.https_proxy",
+    "[runners.yaml] proxy.no_proxy",
+    "[runners.yaml] public_api_url",
+    "[runners.yaml] runner_namespace",
+    "[runners.yaml] server_url",
+    "[runners.yaml] service_account_name",
+    "[runners.yaml] sse_max_age",
+    "[runners.yaml] sse_read_timeout",
+    "[runners.yaml] sse_retry_interval",
+    "[runners.yaml] stale_timeout_seconds",
+    "[runners.yaml] termination_grace_period_seconds",
+    "[runners.yaml] token_ttl_seconds",
+    "[runners.yaml] tolerations",
+    "[runners.yaml] topology_spread_constraints",
+    "[runners.yaml] ttl_seconds_after_finished",
+    "agent_pools.ca_algorithm",
+    "agent_pools.default_join_token_max_uses",
+    "agent_pools.default_join_token_ttl_seconds",
+    "agent_pools.listener_cert_ttl_seconds",
+    "agent_pools.require_listener_proof_of_possession",
+    "ai_architecture.api_base",
+    "ai_architecture.auth.api_key",
+    "ai_architecture.auth.aws_external_id",
+    "ai_architecture.auth.aws_region",
+    "ai_architecture.auth.aws_role_arn",
+    "ai_architecture.auth.aws_session_name",
+    "ai_architecture.context",
+    "ai_architecture.daily_token_budget",
+    "ai_architecture.enabled",
+    "ai_architecture.followup_max_messages",
+    "ai_architecture.followup_max_output_tokens",
+    "ai_architecture.max_output_tokens",
+    "ai_architecture.model",
+    "ai_architecture.request_timeout_seconds",
+    "ai_onboarding.api_base",
+    "ai_onboarding.auth.api_key",
+    "ai_onboarding.auth.aws_external_id",
+    "ai_onboarding.auth.aws_region",
+    "ai_onboarding.auth.aws_role_arn",
+    "ai_onboarding.auth.aws_session_name",
+    "ai_onboarding.daily_token_budget",
+    "ai_onboarding.enabled",
+    "ai_onboarding.max_output_tokens",
+    "ai_onboarding.model",
+    "ai_onboarding.request_timeout_seconds",
+    "ai_summary.api_base",
+    "ai_summary.auth.api_key",
+    "ai_summary.auth.aws_external_id",
+    "ai_summary.auth.aws_region",
+    "ai_summary.auth.aws_role_arn",
+    "ai_summary.auth.aws_session_name",
+    "ai_summary.code_context_max_bytes",
+    "ai_summary.code_diff_max_bytes",
+    "ai_summary.context.fleet_context",
+    "ai_summary.context.prompt_prefix",
+    "ai_summary.context.prompt_suffix",
+    "ai_summary.daily_token_budget",
+    "ai_summary.enabled",
+    "ai_summary.followup_max_messages_per_run",
+    "ai_summary.followup_max_output_tokens",
+    "ai_summary.max_output_tokens",
+    "ai_summary.model",
+    "ai_summary.plan_json_max_bytes",
+    "ai_summary.policy.deny_criteria",
+    "ai_summary.policy.enabled",
+    "ai_summary.policy.enforcement_level",
+    "ai_summary.policy.risk_threshold",
+    "ai_summary.request_timeout_seconds",
+    "ai_summary.summary_language",
+    "ansible.availability_ttl_seconds",
+    "ansible.ee_repository",
+    "ansible.execution_environments",
+    "api_prefix",
+    "app_name",
+    "artifact_retention.batch_size",
+    "artifact_retention.binary_cache_retention_days",
+    "artifact_retention.config_versions_keep",
+    "artifact_retention.config_versions_retention_days",
+    "artifact_retention.deleted_workspace_retention_days",
+    "artifact_retention.enabled",
+    "artifact_retention.module_overrides_retention_days",
+    "artifact_retention.package_cache_retention_days",
+    "artifact_retention.poll_interval_seconds",
+    "artifact_retention.provider_cache_retention_days",
+    "artifact_retention.run_artifacts_retention_days",
+    "artifact_retention.state_versions_keep",
+    "audit.retention_days",
+    "auth.api_token_max_ttl_hours",
+    "auth.bound_token_idle_days",
+    "auth.callback_base_url",
+    "auth.legacy_callback_url",
+    "auth.local_enabled",
+    "auth.login_token_ttl_hours",
+    "auth.oidc_issuer.audiences",
+    "auth.oidc_issuer.enabled",
+    "auth.oidc_issuer.key_propagation_seconds",
+    "auth.oidc_issuer.public_url",
+    "auth.oidc_issuer.require_assigned_pool",
+    "auth.oidc_issuer.require_phase",
+    "auth.oidc_issuer.retired_key_grace_seconds",
+    "auth.oidc_issuer.signing_key_pem",
+    "auth.oidc_issuer.signing_key_pem_next",
+    "auth.oidc_issuer.subject_format",
+    "auth.oidc_issuer.token_ttl_seconds",
+    "auth.peer_token_ttl_hours",
+    "auth.require_external_sso_for_roles",
+    "auth.service_token_max_ttl_hours",
+    "auth.session_absolute_ttl_hours",
+    "auth.session_ttl_hours",
+    "auth.sso.default_provider",
+    "auth.sso.oidc[].audience",
+    "auth.sso.oidc[].claims_to_roles[].claim",
+    "auth.sso.oidc[].claims_to_roles[].roles",
+    "auth.sso.oidc[].claims_to_roles[].value",
+    "auth.sso.oidc[].client_id",
+    "auth.sso.oidc[].client_secret",
+    "auth.sso.oidc[].display_name",
+    "auth.sso.oidc[].groups_claim",
+    "auth.sso.oidc[].issuer_url",
+    "auth.sso.oidc[].name",
+    "auth.sso.oidc[].require_email_verified",
+    "auth.sso.oidc[].role_prefixes",
+    "auth.sso.oidc[].scopes",
+    "auth.sso.saml[].acs_url",
+    "auth.sso.saml[].claims_to_roles[].claim",
+    "auth.sso.saml[].claims_to_roles[].roles",
+    "auth.sso.saml[].claims_to_roles[].value",
+    "auth.sso.saml[].display_name",
+    "auth.sso.saml[].entity_id",
+    "auth.sso.saml[].metadata_url",
+    "auth.sso.saml[].name",
+    "auth.sso.saml[].reject_deprecated_algorithm",
+    "auth.sso.saml[].reject_replayed_assertions",
+    "auth.sso.saml[].role_prefixes",
+    "auth.sso.saml[].validate_destination",
+    "auth.sso.saml[].validate_in_response_to",
+    "auth.sso.saml[].want_assertions_signed",
+    "auth.token_expiry_warning_days",
+    "backup.prefix",
+    "backup.retention_days",
+    "backup.retention_keep",
+    "catalog.enabled",
+    "cors.allow_credentials",
+    "cors.allow_headers",
+    "cors.allow_methods",
+    "cors.allow_origins",
+    "cost_estimation.default_region",
+    "cost_estimation.enabled",
+    "cost_estimation.prices_max_compressed_bytes",
+    "cost_estimation.prices_max_decompressed_bytes",
+    "cost_estimation.prices_sha256",
+    "cost_estimation.prices_url",
+    "database.auth_mode",
+    "database.aws_iam_region",
+    "database.command_timeout",
+    "database.connect_timeout",
+    "database.max_overflow",
+    "database.pool_pre_ping",
+    "database.pool_recycle",
+    "database.pool_size",
+    "database.pool_timeout",
+    "database.ssl_mode",
+    "database.ssl_root_cert",
+    "database_url",
+    "debug",
+    "default_dotnet_version",
+    "default_ee_resource_cpu",
+    "default_ee_resource_memory",
+    "default_execution_backend",
+    "default_go_version",
+    "default_node_version",
+    "default_pulumi_version",
+    "default_terraform_version",
+    "drift_detection.enabled",
+    "drift_detection.min_workspace_interval_seconds",
+    "drift_detection.poll_interval_seconds",
+    "encryption.aws_kms_key_id",
+    "encryption.aws_kms_region",
+    "encryption.enabled",
+    "encryption.provider",
+    "encryption.vault_address",
+    "encryption.vault_key_name",
+    "encryption.vault_mount",
+    "encryption.vault_namespace",
+    "external_url",
+    "ha.blobs.classes",
+    "ha.blobs.concurrency",
+    "ha.blobs.interval_seconds",
+    "ha.blobs.max_bytes_per_cycle",
+    "ha.blobs.max_bytes_per_second",
+    "ha.blobs.mode",
+    "ha.component_status.enabled",
+    "ha.component_status.instance",
+    "ha.component_status.interval_seconds",
+    "ha.component_status.namespace",
+    "ha.component_status.read_nodes",
+    "ha.node_name",
+    "ha.peer.client_id",
+    "ha.peer.client_secret",
+    "ha.peer.inbound.client_id",
+    "ha.peer.inbound.client_secret",
+    "ha.peer.inbound.name",
+    "ha.peer.url",
+    "ha.probe_interval_seconds",
+    "ha.probe_threshold",
+    "ha.probe_url.external",
+    "ha.probe_url.internal",
+    "ha.replication.batch_size",
+    "ha.replication.enabled",
+    "ha.replication.interval_seconds",
+    "ha.replication.retention_days",
+    "ha.role",
+    "json_logs",
+    "log_level",
+    "metrics.enabled",
+    "notifications.delivery_timeout_seconds",
+    "notifications.enabled",
+    "notifications.max_delivery_responses",
+    "notifications.smtp.from_address",
+    "notifications.smtp.host",
+    "notifications.smtp.password",
+    "notifications.smtp.port",
+    "notifications.smtp.use_tls",
+    "notifications.smtp.username",
+    "outbound_requests.allowed_cidrs",
+    "outbound_requests.allowed_hosts",
+    "outbound_requests.block_private_addresses",
+    "public_webhook_url",
+    "rate_limit.auth_requests_per_minute",
+    "rate_limit.authenticated_requests_per_minute",
+    "rate_limit.distinct_credentials_per_minute",
+    "rate_limit.enabled",
+    "rate_limit.requests_per_minute",
+    "rate_limit.runner_requests_per_minute",
+    "rate_limit.trusted_proxy_cidrs",
+    "rbac.owner_grants_admin",
+    "redis.auth_mode",
+    "redis.aws_cache_name",
+    "redis.aws_iam_region",
+    "redis.username",
+    "redis_url",
+    "registry.binary_cache.allow_prerelease",
+    "registry.binary_cache.dotnet_mirror_url",
+    "registry.binary_cache.dotnet_version_index_url",
+    "registry.binary_cache.go_mirror_url",
+    "registry.binary_cache.go_version_index_url",
+    "registry.binary_cache.node_mirror_url",
+    "registry.binary_cache.node_version_index_url",
+    "registry.binary_cache.pulumi_mirror_url",
+    "registry.binary_cache.pulumi_version_index_url",
+    "registry.binary_cache.signing_keys",
+    "registry.binary_cache.terraform_mirror_url",
+    "registry.binary_cache.terraform_version_index_url",
+    "registry.binary_cache.terragrunt_mirror_url",
+    "registry.binary_cache.terragrunt_version_index_url",
+    "registry.binary_cache.tofu_mirror_url",
+    "registry.binary_cache.tofu_version_index_url",
+    "registry.binary_cache.verify",
+    "registry.cache_only",
+    "registry.content_allowlist.ecosystems",
+    "registry.content_allowlist.mode",
+    "registry.content_allowlist.packages",
+    "registry.module_autodiscovery.enumeration_quota_floor_percent",
+    "registry.module_autodiscovery.max_repositories",
+    "registry.module_autodiscovery.time_budget_seconds",
+    "registry.module_autodiscovery.tree_listings_per_cycle",
+    "registry.module_autodiscovery.tree_quota_floor_percent",
+    "registry.module_interface.enabled",
+    "registry.oci.gc.enabled",
+    "registry.oci.gc.grace_hours",
+    "registry.oci.mirror_tag_ttl_hours",
+    "registry.oci.upload_session_timeout_hours",
+    "registry.oci.upstreams[].api_url",
+    "registry.oci.upstreams[].host",
+    "registry.oci.upstreams[].require_attestation",
+    "registry.oci.upstreams[].signer_identity",
+    "registry.oci.upstreams[].signer_issuer",
+    "registry.oci.upstreams[].username",
+    "registry.package_cache.galaxy.mirrors",
+    "registry.package_cache.galaxy.upstream",
+    "registry.package_cache.go.mirrors",
+    "registry.package_cache.go.sumdb_upstream",
+    "registry.package_cache.go.upstream",
+    "registry.package_cache.npm.mirrors",
+    "registry.package_cache.npm.upstream",
+    "registry.package_cache.nuget.mirrors",
+    "registry.package_cache.nuget.registration_upstream",
+    "registry.package_cache.nuget.upstream",
+    "registry.package_cache.pulumi.first_party_url",
+    "registry.package_cache.pulumi.mirrors",
+    "registry.package_cache.pulumi.upstream",
+    "registry.package_cache.pypi.mirrors",
+    "registry.package_cache.pypi.upstream",
+    "registry.platform_tools.checkov_checksum_api_url",
+    "registry.platform_tools.checkov_mirror_url",
+    "registry.platform_tools.checkov_version",
+    "registry.platform_tools.opa_mirror_url",
+    "registry.platform_tools.opa_version",
+    "registry.platform_tools.syft_mirror_url",
+    "registry.platform_tools.syft_version",
+    "registry.platform_tools.trivy_mirror_url",
+    "registry.platform_tools.trivy_version",
+    "registry.platform_tools.verify",
+    "registry.provider_cache.allow_unsigned",
+    "registry.provider_cache.platforms",
+    "registry.provider_cache.upstream_registries",
+    "registry.provider_cache.verify",
+    "registry.provider_cache.warm_on_first_request",
+    "registry.signing_key",
+    "require_strong_secrets",
+    "runner_artifacts.plan_artifacts_max_bytes",
+    "runs.tfe_post_plan_decisions",
+    "scheduler.lane_consumers",
+    "slack.app_token",
+    "slack.bot_token",
+    "slack.command",
+    "slack.enabled",
+    "slack.label",
+    "slack.signing_secret",
+    "slack.socket_mode",
+    "storage.azure.account_name",
+    "storage.azure.container_name",
+    "storage.azure.prefix",
+    "storage.azure.presigned_url_expiry_seconds",
+    "storage.backend",
+    "storage.filesystem.base_url",
+    "storage.filesystem.hmac_secret",
+    "storage.filesystem.presigned_url_expiry_seconds",
+    "storage.filesystem.root_dir",
+    "storage.gcs.bucket",
+    "storage.gcs.prefix",
+    "storage.gcs.presigned_url_expiry_seconds",
+    "storage.gcs.project_id",
+    "storage.gcs.service_account_email",
+    "storage.locations",
+    "storage.locations.<name>.azure.account_name",
+    "storage.locations.<name>.azure.container_name",
+    "storage.locations.<name>.azure.prefix",
+    "storage.locations.<name>.azure.presigned_url_expiry_seconds",
+    "storage.locations.<name>.backend",
+    "storage.locations.<name>.credentials.type",
+    "storage.locations.<name>.gcs.bucket",
+    "storage.locations.<name>.gcs.prefix",
+    "storage.locations.<name>.gcs.presigned_url_expiry_seconds",
+    "storage.locations.<name>.gcs.project_id",
+    "storage.locations.<name>.gcs.service_account_email",
+    "storage.locations.<name>.s3.bucket",
+    "storage.locations.<name>.s3.endpoint_url",
+    "storage.locations.<name>.s3.prefix",
+    "storage.locations.<name>.s3.presigned_url_expiry_seconds",
+    "storage.locations.<name>.s3.region",
+    "storage.s3.bucket",
+    "storage.s3.endpoint_url",
+    "storage.s3.prefix",
+    "storage.s3.presigned_url_expiry_seconds",
+    "storage.s3.region",
+    "terrapod_prefix",
+    "token_signing_key",
+    "vault.enabled",
+    "vault.instances[].address",
+    "vault.instances[].auth.audience",
+    "vault.instances[].auth.method",
+    "vault.instances[].auth.mount",
+    "vault.instances[].auth.role",
+    "vault.instances[].auth.token_path",
+    "vault.instances[].ca_file",
+    "vault.instances[].default",
+    "vault.instances[].name",
+    "vault.instances[].namespace",
+    "vault.instances[].paths",
+    "vault.instances[].revoke_leases",
+    "vault.instances[].tls_skip_verify",
+    "vault.timeout_seconds",
+    "vcs.archive_cache_retention_days",
+    "vcs.commit_statuses.apply_name",
+    "vcs.commit_statuses.enabled",
+    "vcs.commit_statuses.per_workspace",
+    "vcs.commit_statuses.plan_name",
+    "vcs.commit_statuses.policy_name",
+    "vcs.enabled",
+    "vcs.github.webhook_secret",
+    "vcs.gitlab.allow_token_delivery_to_runners",
+    "vcs.gitlab.webhook_secret",
+    "vcs.module_poll_interval_seconds",
+    "vcs.poll_interval_seconds",
+    "vcs.require_connection_authorization",
+    "vcs.require_push_permission_for_commands",
+    "vcs.tmpdir",
+    "vcs.tmpdir_min_free_bytes",
+    "version"
+  ],
   "identityDisposition": {
     "GCP": "excluded",
-    "OIDC, token signing, CA and encryption keys": "deferred; retain separately under operator custody",
+    "OIDC issuer, JWKS, token signing, CA and encryption keys": "Record issuer URL, key IDs, listener trust and KEK versions. Keep private material under operator custody.",
     "Pulumi and Terragrunt": "deferred",
-    "VCS, agent and provider credentials": "deferred; re-establish separately",
-    "users and API tokens": "deferred; do not copy credentials"
+    "VCS, agent and provider credentials": "Record installation, pool and provider identities and references to rotated credentials.",
+    "organization and discovery": "Keep default and inventory the deployment hostname, API aliases and Terraform discovery paths.",
+    "registry coordinates": "Keep hostname, namespace, name, version, provider platform, OCI digest and OCI tag relationships.",
+    "runs, pools and listeners": "Inventory names and resource identifiers. Preserve references in the backup and re-enroll listeners where required.",
+    "storage location labels": "Keep the workspace location name and map it to separately verified object prefixes.",
+    "users, roles and API tokens": "Inventory subject identifiers, roles and token scope. Credential compatibility requires separate verification.",
+    "workspaces, configuration and state versions": "Retain workspace names and ws-, cv- and sv- identifiers, lineage and serial."
   },
   "objectKeyBuilders": {
-    "apply_log_key": "Key for a run's apply log output.",
-    "binary_cache_key": "Key for a cached terraform/tofu CLI binary.",
-    "binary_cache_sums_key": "Key for the cached publisher SHA256SUMS manifest (per tool+version).",
-    "binary_cache_sums_sig_key": "Key for the cached detached GPG signature over the SHA256SUMS manifest.",
-    "collection_tarball_key": "Where a published Ansible collection's artifact lives (#1482).",
-    "config_version_key": "Key for a configuration version archive.",
-    "configure_log_key": "Key for a run's configure (Ansible) log output (#1988).",
-    "cost_estimate_key": "Key for a run's cost estimate (`cost_estimate.json`, #871).",
-    "cost_pricesheet_db_key": "Key for the cached pricesheet **SQLite index** (#1034).",
-    "deleted_workspace_marker_key": "Key for a deleted workspace's marker.",
-    "host_events_host_key": "Key for ONE host's slice of the event stream (#1928).",
-    "host_events_key": "Key for a configure's per-host, per-task event stream (#1928).",
-    "host_events_large_key": "Key for the oversized payloads `host_events_key` references by id.",
-    "inventory_baseline_key": "The resolved inventory the workspace's last SUCCESSFUL configure targeted.",
-    "lock_file_key": "Key for the `.terraform.lock.hcl` produced by the plan-phase init.",
-    "module_override_key": "Key for a module override tarball (keyed by commit SHA for reuse across runs).",
-    "module_tarball_key": "Key for a module version tarball.",
-    "oci_blob_key": "Key for a content-addressed blob.",
-    "oci_manifest_key": "Key for a content-addressed manifest.",
-    "oci_upload_chunk_key": "Key for one chunk of an in-progress upload.",
-    "oci_upload_prefix": "Prefix holding one upload session's chunks, for cleanup.",
-    "package_cache_key": "Key for a cached artifact from a language package registry (#1417).",
-    "plan_artifacts_key": "Key for the plan-phase workspace diff tarball.",
-    "plan_json_output_key": "Key for a run's structured JSON plan output (`tofu show -json tfplan`).",
-    "plan_log_key": "Key for a run's plan log output.",
-    "plan_output_key": "Key for a run's binary plan output (tfplan file).",
-    "platform_provider_binary_key": "Key for a cached Terrapod platform provider binary.",
-    "platform_provider_shasums_key": "Key for a cached Terrapod platform provider SHA256SUMS.",
-    "platform_provider_shasums_sig_key": "Key for a cached Terrapod platform provider SHA256SUMS.sig.",
-    "policy_set_key": "Key for a policy set bundle.",
-    "prefix_may_hold_workspace_keys": "Whether a listing of `prefix` can match a workspace-scoped key.",
-    "provider_binary_key": "Key for a provider binary zip.",
-    "provider_cache_key": "Key for a cached upstream provider binary.",
-    "provider_shasums_key": "Key for a provider version's SHA256SUMS file.",
-    "provider_shasums_sig_key": "Key for a provider version's SHA256SUMS.sig file.",
-    "pulumi_checkpoint_key": "Key for a local Pulumi update's latest checkpoint, until it is promoted (#1564).",
-    "resolved_inventory_key": "Key for the inventory a configure run targets (#2021).",
-    "shared_prefix": "`prefix` normalised to exactly one trailing slash and no leading `./` or `/`.",
-    "state_backup_key": "Key for a backup of a workspace state version.",
-    "state_index_key": "Key for the human-readable state index (break-glass DR recovery).",
-    "state_key": "Key for a workspace state version.",
-    "uploaded_binary_key": "Where an operator-uploaded engine binary lives.",
-    "uploaded_package_key": "Where an operator-uploaded language package lives.",
-    "uploaded_provider_key": "Where an operator-uploaded provider archive lives.",
-    "vcs_archive_key": "Key for a cached VCS archive tarball.",
-    "workspace_id_of_key": "The workspace a key belongs to, or None for a shared key (incl. `state/index.yaml`"
+    "apply_log_key": {
+      "description": [
+        "Key for a run's apply log output."
+      ],
+      "returnExpressions": [
+        "f'logs/{workspace_id}/applies/{run_id}.log'"
+      ]
+    },
+    "binary_cache_key": {
+      "description": [
+        "Key for a cached terraform/tofu CLI binary."
+      ],
+      "returnExpressions": [
+        "f'cache/binaries/{tool}/{version}/{os_}_{arch}'"
+      ]
+    },
+    "binary_cache_sums_key": {
+      "description": [
+        "Key for the cached publisher SHA256SUMS manifest (per tool+version)."
+      ],
+      "returnExpressions": [
+        "f'cache/binaries/{tool}/{version}/SHA256SUMS'"
+      ]
+    },
+    "binary_cache_sums_sig_key": {
+      "description": [
+        "Key for the cached detached GPG signature over the SHA256SUMS manifest."
+      ],
+      "returnExpressions": [
+        "f'cache/binaries/{tool}/{version}/SHA256SUMS.sig'"
+      ]
+    },
+    "collection_tarball_key": {
+      "description": [
+        "Where a published Ansible collection's artifact lives (#1482)."
+      ],
+      "returnExpressions": [
+        "f'registry/collections/{namespace}/{name}/{version}.tar.gz'"
+      ]
+    },
+    "config_version_key": {
+      "description": [
+        "Key for a configuration version archive."
+      ],
+      "returnExpressions": [
+        "f'config/{workspace_id}/{config_version_id}.tar.gz'"
+      ]
+    },
+    "configure_log_key": {
+      "description": [
+        "Key for a run's configure (Ansible) log output (#1988)."
+      ],
+      "returnExpressions": [
+        "f'logs/{workspace_id}/configures/{run_id}.log'"
+      ]
+    },
+    "cost_estimate_key": {
+      "description": [
+        "Key for a run's cost estimate (`cost_estimate.json`, #871)."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.cost-estimate.json'"
+      ]
+    },
+    "cost_pricesheet_db_key": {
+      "description": [
+        "Key for the cached pricesheet **SQLite index** (#1034)."
+      ],
+      "returnExpressions": [
+        "'cache/cost/prices.sqlite'"
+      ]
+    },
+    "deleted_workspace_marker_key": {
+      "description": [
+        "Key for a deleted workspace's marker."
+      ],
+      "returnExpressions": [
+        "f'{DELETED_MARKER_PREFIX}{workspace_id}.json'"
+      ]
+    },
+    "host_events_host_key": {
+      "description": [
+        "Key for ONE host's slice of the event stream (#1928)."
+      ],
+      "returnExpressions": [
+        "f\"runs/{workspace_id}/{run_id}.host-events.{quote(host, safe='')}.jsonl\""
+      ]
+    },
+    "host_events_key": {
+      "description": [
+        "Key for a configure's per-host, per-task event stream (#1928)."
+      ],
+      "returnExpressions": [
+        "f'runs/{workspace_id}/{run_id}.host-events.jsonl'"
+      ]
+    },
+    "host_events_large_key": {
+      "description": [
+        "Key for the oversized payloads `host_events_key` references by id."
+      ],
+      "returnExpressions": [
+        "f'runs/{workspace_id}/{run_id}.host-events-large.jsonl'"
+      ]
+    },
+    "inventory_baseline_key": {
+      "description": [
+        "The resolved inventory the workspace's last SUCCESSFUL configure targeted."
+      ],
+      "returnExpressions": [
+        "f'inventory/{workspace_id}/baseline.json'"
+      ]
+    },
+    "lock_file_key": {
+      "description": [
+        "Key for the `.terraform.lock.hcl` produced by the plan-phase init."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.terraform.lock.hcl'"
+      ]
+    },
+    "module_override_key": {
+      "description": [
+        "Key for a module override tarball (keyed by commit SHA for reuse across runs)."
+      ],
+      "returnExpressions": [
+        "f'module_overrides/{commit_sha}/{namespace}/{name}/{provider}.tar.gz'"
+      ]
+    },
+    "module_tarball_key": {
+      "description": [
+        "Key for a module version tarball."
+      ],
+      "returnExpressions": [
+        "f'registry/modules/{namespace}/{name}/{provider}/{version}.tar.gz'"
+      ]
+    },
+    "oci_blob_key": {
+      "description": [
+        "Key for a content-addressed blob."
+      ],
+      "returnExpressions": [
+        "f'oci/blobs/{digest_segment}'"
+      ]
+    },
+    "oci_manifest_key": {
+      "description": [
+        "Key for a content-addressed manifest."
+      ],
+      "returnExpressions": [
+        "f'oci/manifests/{digest_segment}'"
+      ]
+    },
+    "oci_upload_chunk_key": {
+      "description": [
+        "Key for one chunk of an in-progress upload."
+      ],
+      "returnExpressions": [
+        "f'oci/uploads/{session_id}/{sequence:08d}'"
+      ]
+    },
+    "oci_upload_prefix": {
+      "description": [
+        "Prefix holding one upload session's chunks, for cleanup."
+      ],
+      "returnExpressions": [
+        "f'oci/uploads/{session_id}/'"
+      ]
+    },
+    "package_cache_key": {
+      "description": [
+        "Key for a cached artifact from a language package registry (#1417)."
+      ],
+      "returnExpressions": [
+        "f'cache/packages/{ecosystem}/{name}/{filename}'"
+      ]
+    },
+    "plan_artifacts_key": {
+      "description": [
+        "Key for the plan-phase workspace diff tarball."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.plan-artifacts.tar'"
+      ]
+    },
+    "plan_json_output_key": {
+      "description": [
+        "Key for a run's structured JSON plan output (`tofu show -json tfplan`)."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.json-output'"
+      ]
+    },
+    "plan_log_key": {
+      "description": [
+        "Key for a run's plan log output."
+      ],
+      "returnExpressions": [
+        "f'logs/{workspace_id}/plans/{run_id}.log'"
+      ]
+    },
+    "plan_output_key": {
+      "description": [
+        "Key for a run's binary plan output (tfplan file)."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.tfplan'"
+      ]
+    },
+    "platform_provider_binary_key": {
+      "description": [
+        "Key for a cached Terrapod platform provider binary."
+      ],
+      "returnExpressions": [
+        "f'cache/provider/terrapod/{version}/terraform-provider-terrapod_{version}_{os_}_{arch}.zip'"
+      ]
+    },
+    "platform_provider_shasums_key": {
+      "description": [
+        "Key for a cached Terrapod platform provider SHA256SUMS."
+      ],
+      "returnExpressions": [
+        "f'cache/provider/terrapod/{version}/terraform-provider-terrapod_{version}_SHA256SUMS'"
+      ]
+    },
+    "platform_provider_shasums_sig_key": {
+      "description": [
+        "Key for a cached Terrapod platform provider SHA256SUMS.sig."
+      ],
+      "returnExpressions": [
+        "f'cache/provider/terrapod/{version}/terraform-provider-terrapod_{version}_SHA256SUMS.sig'"
+      ]
+    },
+    "policy_set_key": {
+      "description": [
+        "Key for a policy set bundle."
+      ],
+      "returnExpressions": [
+        "f'policies/{policy_set_id}/{version_id}.tar.gz'"
+      ]
+    },
+    "prefix_may_hold_workspace_keys": {
+      "description": [
+        "Whether a listing of `prefix` can match a workspace-scoped key."
+      ],
+      "returnExpressions": [
+        "any((prefix.startswith(p) or p.startswith(prefix) for p in WORKSPACE_KEY_PREFIXES))",
+        "False"
+      ]
+    },
+    "provider_binary_key": {
+      "description": [
+        "Key for a provider binary zip."
+      ],
+      "returnExpressions": [
+        "f'registry/providers/{namespace}/{name}/{version}/{name}_{version}_{os_}_{arch}.zip'"
+      ]
+    },
+    "provider_cache_key": {
+      "description": [
+        "Key for a cached upstream provider binary."
+      ],
+      "returnExpressions": [
+        "f'cache/providers/{hostname}/{namespace}/{type_}/{version}/{filename}'"
+      ]
+    },
+    "provider_shasums_key": {
+      "description": [
+        "Key for a provider version's SHA256SUMS file."
+      ],
+      "returnExpressions": [
+        "f'registry/providers/{namespace}/{name}/{version}/SHA256SUMS'"
+      ]
+    },
+    "provider_shasums_sig_key": {
+      "description": [
+        "Key for a provider version's SHA256SUMS.sig file."
+      ],
+      "returnExpressions": [
+        "f'registry/providers/{namespace}/{name}/{version}/SHA256SUMS.sig'"
+      ]
+    },
+    "pulumi_checkpoint_key": {
+      "description": [
+        "Key for a local Pulumi update's latest checkpoint, until it is promoted (#1564)."
+      ],
+      "returnExpressions": [
+        "f'{PULUMI_CHECKPOINT_PREFIX}{workspace_id}/{update_id}.json'"
+      ]
+    },
+    "resolved_inventory_key": {
+      "description": [
+        "Key for the inventory a configure run targets (#2021)."
+      ],
+      "returnExpressions": [
+        "f'runs/{workspace_id}/{run_id}.inventory.json'"
+      ]
+    },
+    "shared_prefix": {
+      "description": [
+        "`prefix` normalised to exactly one trailing slash and no leading `./` or `/`."
+      ],
+      "returnExpressions": [
+        "bare"
+      ]
+    },
+    "state_backup_key": {
+      "description": [
+        "Key for a backup of a workspace state version."
+      ],
+      "returnExpressions": [
+        "f'state/{workspace_id}/{version_id}.backup.tfstate'"
+      ]
+    },
+    "state_index_key": {
+      "description": [
+        "Key for the human-readable state index (break-glass DR recovery)."
+      ],
+      "returnExpressions": [
+        "'state/index.yaml'"
+      ]
+    },
+    "state_key": {
+      "description": [
+        "Key for a workspace state version."
+      ],
+      "returnExpressions": [
+        "f'state/{workspace_id}/{version_id}.tfstate'"
+      ]
+    },
+    "uploaded_binary_key": {
+      "description": [
+        "Where an operator-uploaded engine binary lives."
+      ],
+      "returnExpressions": [
+        "f'{UPLOADS_PREFIX}binaries/{tool}/{version}/{os_}_{arch}'"
+      ]
+    },
+    "uploaded_package_key": {
+      "description": [
+        "Where an operator-uploaded language package lives."
+      ],
+      "returnExpressions": [
+        "f'{UPLOADS_PREFIX}packages/{ecosystem}/{name}/{filename}'"
+      ]
+    },
+    "uploaded_provider_key": {
+      "description": [
+        "Where an operator-uploaded provider archive lives."
+      ],
+      "returnExpressions": [
+        "f'{UPLOADS_PREFIX}providers/{hostname}/{namespace}/{type_}/{version}/{filename}'"
+      ]
+    },
+    "vcs_archive_key": {
+      "description": [
+        "Key for a cached VCS archive tarball."
+      ],
+      "returnExpressions": [
+        "f'vcs_archives/{connection_id}/{owner}/{repo}/{sha}-{paths_hash}.tar.gz'"
+      ]
+    },
+    "workspace_id_of_key": {
+      "description": [
+        "The workspace a key belongs to, or None for a shared key (incl. `state/index.yaml`"
+      ],
+      "returnExpressions": [
+        "workspace_id if sep and workspace_id else None",
+        "None",
+        "None"
+      ]
+    }
+  },
+  "objectKeyPrefixes": {
+    "AGE_SWEPT_PREFIXES": "{'vcs_archives/': 'vcs.archive_cache_retention_days'}",
+    "DELETED_MARKER_PREFIX": "'state/deleted/'",
+    "PULUMI_CHECKPOINT_PREFIX": "'state/pulumi-checkpoints/'",
+    "UPLOADS_PREFIX": "'uploads/'",
+    "WORKSPACE_KEY_PREFIXES": "('state/', 'plans/', 'logs/', 'config/', 'runs/', 'inventory/', PULUMI_CHECKPOINT_PREFIX)"
   },
   "sourceCommit": "9f90abaad84d50556ee3bcd705eb9569439b5f35",
   "tables": {
