@@ -41,7 +41,7 @@ export async function runCheck(
   request: Request,
   env: CheckEnv,
   runner: (request: Request) => Promise<Response>,
-  transport: typeof fetch = fetch,
+  transport: typeof fetch,
 ): Promise<Response> {
   const token = request.headers.get('Authorization') ?? '';
   if (!env.RUNNER_CHECK_KEY || !timingSafeEqual(hash(token), hash(`Bearer ${env.RUNNER_CHECK_KEY}`))) {

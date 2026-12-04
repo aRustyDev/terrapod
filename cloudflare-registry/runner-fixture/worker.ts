@@ -3,6 +3,7 @@ import { runCheck, type CheckEnv } from './check';
 
 interface Env extends CheckEnv {
   RUNNER: DurableObjectNamespace<RunnerContainer>;
+  REGISTRY: Fetcher;
 }
 
 export class RunnerContainer extends DurableObject<Env> {
@@ -28,6 +29,7 @@ export class RunnerContainer extends DurableObject<Env> {
 
 export default {
   fetch(request: Request, env: Env): Promise<Response> {
-    return runCheck(request, env, body => env.RUNNER.getByName('registry-check').fetch(body));
+    return runCheck(request, env, body => env.RUNNER.getByName('registry-check').fetch(body),
+      (resource, options) => env.REGISTRY.fetch(new Request(resource, options)));
   },
 } satisfies ExportedHandler<Env>;

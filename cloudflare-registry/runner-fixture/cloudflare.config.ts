@@ -24,6 +24,7 @@ export default defineConfig(() => {
       exports: { RunnerContainer: exports.durableObject({ storage: 'sqlite', container: runner }) },
       env: {
         RUNNER: bindings.durableObject({ worker: name, exportName: 'RunnerContainer' }),
+        REGISTRY: bindings.worker({ worker: new URL(registry).hostname.split('.')[0] }),
         REGISTRY_ORIGIN: bindings.text(registry),
         REGISTRY_READER: bindings.secret(),
         RUNNER_CHECK_KEY: bindings.secret(),
