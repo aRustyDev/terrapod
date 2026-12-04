@@ -1,4 +1,5 @@
 import { attributes, HttpError, identifier, json, object, resource, type JobResult, type Launch, type Node } from './contracts';
+import { credentialToken, type CredentialEnv } from './credentials';
 import { Controller, fingerprint } from './store';
 
 export interface Runner { id: string; workspace: string; pool: string }
@@ -35,7 +36,7 @@ function scoped(launch: Launch, claim: Claim, runner: Runner): Node {
 function attemptView(launch: Launch, node: Node, includeJob: boolean) {
   return resource('attempts', node.attempt!.id, { 'launch-id': launch.id, 'node-id': node.id, status: node.status, sequence: node.attempt!.sequence, 'expires-at': new Date(node.attempt!.expiresAt).toISOString(), ...(includeJob ? { job: node.job } : {}) });
 }
-export async function handleRunner(ctx: Controller, runner: Runner, request: Request, path: string[], lifecycle?: RunnerLifecycle): Promise<Response | undefined> {
+export async function handleRunner(ctx: Controller, runner: Runner, request: Request, path: string[], lifecycle?: RunnerLifecycle, credentialEnv?: CredentialEnv): Promise<Response | undefined> {
   if (path[0] === 'claims' && path.length === 1 && request.method === 'POST') {
     const data = await attributes(request), key = identifier(data['claim-id'], 'claim-id');
     const launchId = data["launch-id"] === undefined ? null : identifier(data["launch-id"], "launch-id");
@@ -63,7 +64,10 @@ export async function handleRunner(ctx: Controller, runner: Runner, request: Req
     if (!prior) return new Response(null, { status: 204 });
     if (launchId !== null && prior.launch_id !== launchId) throw new HttpError(409, "Claim key was used for a different launch");
     const launch = await ctx.getLaunch(prior.launch_id), node = scoped(launch, prior, runner);
-    return json({ data: attemptView(launch, node, node.status === 'running' && node.attempt!.expiresAt > ctx.now) });
+    const active = node.status === 'running' && node.attempt!.expiresAt > ctx.now;
+    const view = attemptView(launch, node, active);
+    if (active && node.job?.credentials.some(pin => pin.digest) && credentialEnv) view.attributes['credential-token'] = await credentialToken(credentialEnv, launch, node, runner);
+    return json({ data: view });
   }
   if (path[0] !== 'attempts') return undefined;
   if (path.length < 2 || path.length > 3) throw new HttpError(404, 'Not found');

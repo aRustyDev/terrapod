@@ -27,7 +27,7 @@ export interface PinnedJob {
   inventory: { id: string; version: string; digest: string };
   image: string;
   pool: string;
-  credentials: { id: string; version: string }[];
+  credentials: { id: string; version: string; digest?: string }[];
   answers: Record<string, SurveyValue>;
 }
 export type NodeStatus = "pending" | "queued" | "awaiting-approval" | "running" | "succeeded" | "failed" | "denied" | "timed-out" | "skipped" | "cancelling" | "cancelled" | "reconciling";
