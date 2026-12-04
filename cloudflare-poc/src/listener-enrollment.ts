@@ -11,6 +11,10 @@ const namePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const namespacePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const poolPattern = /^apool-[a-f0-9-]{36}$/;
 
+export const activeListener = " EXISTS (SELECT 1 FROM private_listeners l WHERE l.id = ? AND l.revoked = 0 AND" +
+  " ((l.fingerprint = ? AND l.expires_at > unixepoch()) OR EXISTS (SELECT 1 FROM listener_certificates c" +
+  " WHERE c.listener_id = l.id AND c.fingerprint = ? AND c.expires_at > unixepoch())))";
+
 function digest(value: string): string { return createHash("sha256").update(value).digest("hex"); }
 function resource(pool: Pool) {
   return { id: pool.id, type: "agent-pools", attributes: { name: pool.name, namespace: pool.namespace,
@@ -58,8 +62,16 @@ export async function poolRoutes(request: Request, env: ControlEnv, path: string
     const attrs = record(record((await body(request)).data).attributes);
     const name = string(attrs.name, namePattern, "pool name");
     const namespace = string(attrs.namespace ?? "default", namespacePattern, "pool namespace");
-    const pool = await env.DB.prepare("INSERT INTO listener_pools VALUES (?, ?, ?, ?) ON CONFLICT(name) DO NOTHING RETURNING *")
-      .bind("apool-" + crypto.randomUUID(), name, namespace, now()).first<Pool>();
+    const configureOnly = attrs["configure-only"] ?? false;
+    if (typeof configureOnly !== "boolean" || (configureOnly && env.ANSIBLE_CONFIGURE_ENABLED !== "true")) {
+      throw new HttpError(422, "Configure-only pools require Ansible configure");
+    }
+    const id = "apool-" + crypto.randomUUID();
+    const insert = env.DB.prepare("INSERT INTO listener_pools VALUES (?, ?, ?, ?) ON CONFLICT(name) DO NOTHING RETURNING *")
+      .bind(id, name, namespace, now());
+    const pool = configureOnly ? (await env.DB.batch<Pool>([insert,
+      env.DB.prepare("INSERT INTO configure_listener_pools SELECT id FROM listener_pools WHERE id=?").bind(id),
+    ]))[0].results[0] : await insert.first<Pool>();
     if (!pool) throw new HttpError(409, "Pool already exists");
     return json({ data: resource(pool) }, 201);
   }
@@ -147,6 +159,8 @@ export async function revokeListener(env: ControlEnv, listenerID: string): Promi
       " (SELECT 1 FROM private_listeners WHERE id=? AND revoked=1)").bind(listenerID,listenerID),
     env.DB.prepare("UPDATE run_attempts SET artifact_token_hash=NULL, artifact_token_expires=NULL WHERE owner=?" +
       " AND EXISTS (SELECT 1 FROM private_listeners WHERE id=? AND revoked=1)").bind(listenerID,listenerID),
+    env.DB.prepare("UPDATE configure_runs SET status='failed', updated_at=unixepoch()" +
+      " WHERE listener_id=? AND status='running'").bind(listenerID),
   ]);
   if (!result.results.length) throw new HttpError(404, "Listener not found");
   return new Response(null, { status: 204 });

@@ -29,7 +29,8 @@ export async function updateWorkspacePools(env: ControlEnv, update: D1PreparedSt
   nonce: string, pools: string[]): Promise<Workspace | null> {
   if (pools.length) {
     const placeholders = pools.map(() => "?").join(",");
-    const count = await env.DB.prepare("SELECT count(*) AS total FROM listener_pools WHERE id IN (" + placeholders + ")")
+    const count = await env.DB.prepare("SELECT count(*) AS total FROM listener_pools WHERE id IN (" + placeholders + ")" +
+      " AND NOT EXISTS (SELECT 1 FROM configure_listener_pools WHERE pool_id=listener_pools.id)")
       .bind(...pools).first<{ total: number }>();
     if (count?.total !== pools.length) throw new HttpError(422, "Agent pool not found");
   }

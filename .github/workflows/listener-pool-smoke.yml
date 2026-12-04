@@ -1,0 +1,67 @@
+name: Disposable listener pool qualification
+on:
+  push:
+    branches: [codex/sops-pr-pinned-listener]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: listener-qualification-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.0'
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version: '1.26.x'
+      - name: Install pinned SOPS fixture tool
+        run: |
+          set -euo pipefail
+          curl -fsSL https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64 -o "$RUNNER_TEMP/sops"
+          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  $RUNNER_TEMP/sops" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/sops"
+          echo "TP_SOPS_BIN=$RUNNER_TEMP/sops" >> "$GITHUB_ENV"
+      - name: Install pinned kind
+        run: |
+          set -euo pipefail
+          curl --retry 6 --retry-delay 4 --retry-all-errors -fsSLo "$RUNNER_TEMP/kind" https://kind.sigs.k8s.io/dl/v0.32.0/kind-linux-amd64
+          echo "50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54  $RUNNER_TEMP/kind" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/kind"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Build pinned listener and candidate Ansible images
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --no-checkout https://github.com/mattrobinsonsre/terrapod.git "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" checkout --detach 9f90abaad84d50556ee3bcd705eb9569439b5f35
+          test "$(git -C "$RUNNER_TEMP/upstream" rev-parse HEAD)" = 9f90abaad84d50556ee3bcd705eb9569439b5f35
+          docker build -f "$RUNNER_TEMP/upstream/docker/Dockerfile.listener" -t terrapod-phase1-listener:beta7 "$RUNNER_TEMP/upstream"
+          docker build --target kubernetes -t terrapod-configure:fixture cloudflare-poc/ansible-runner
+      - name: Create disposable Kubernetes pool
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v kind
+          command -v kubectl
+          kind create cluster --name terrapod-phase1 --wait 120s --image kindest/node:v1.29.14
+          kind load docker-image --name terrapod-phase1 terrapod-phase1-listener:beta7 terrapod-configure:fixture
+      - name: Run local listener protocol tests
+        shell: bash
+        working-directory: cloudflare-poc
+        run: |
+          set -euo pipefail
+          npm ci
+          TP_OPENSSL_BIN="$(command -v openssl)" node --test test/listener-enrollment.test.mjs test/listener-run-wire.test.mjs
+      - name: Run local listener configure fixture
+        run: bash cloudflare-poc/deploy/listener-local-kind.sh
+      - name: Remove cluster
+        if: always()
+        run: kind delete cluster --name terrapod-phase1
