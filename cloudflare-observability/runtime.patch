@@ -1,0 +1,1198 @@
+diff --git a/cloudflare-poc/cloudflare.config.ts b/cloudflare-poc/cloudflare.config.ts
+index 881fc51..ffe6d2a 100644
+--- a/cloudflare-poc/cloudflare.config.ts
++++ b/cloudflare-poc/cloudflare.config.ts
+@@ -28,8 +28,13 @@ export default defineConfig(({ mode }) => {
+       SECRET_DOCS: bindings.r2({ name: prefix + "-secrets" }),
+       BROKER: bindings.worker({ worker: prefix + "-key-broker" }),
+       COMPUTE: bindings.worker({ worker: prefix + "-compute" }),
+-      VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
+-      VCS_FIXTURE_KEY: bindings.secret(),
++      ...(prefix.startsWith("terrapod-obs-") && process.env.TP_FIXTURE_LISTENER_CA === "true" ? {
++        LISTENER_CA: bindings.worker({ worker: prefix + "-listener-ca" }),
++      } : {}),
++      ...(prefix.startsWith("terrapod-vcs-") ? {
++        VCS_FIXTURE: bindings.worker({ worker: prefix + "-vcs-fixture" }),
++        VCS_FIXTURE_KEY: bindings.secret(),
++      } : {}),
+       FIXTURE_HTTP_TRANSFERS: bindings.text("true"),
+       LOCAL_STAGING: bindings.text("true"),
+       STATE_EVENTS: bindings.durableObject({ worker: control, exportName: "StateEvents" }),
+diff --git a/cloudflare-poc/compute/cloudflare.config.ts b/cloudflare-poc/compute/cloudflare.config.ts
+index a7d2431..6a450fe 100644
+--- a/cloudflare-poc/compute/cloudflare.config.ts
++++ b/cloudflare-poc/compute/cloudflare.config.ts
+@@ -14,7 +14,7 @@ const runner = defineContainer({
+   name: prefix + "-runner",
+   image: { dockerfile: "../runner/Dockerfile" },
+   instanceType: "standard-1",
+-  maxInstances: 1,
++  maxInstances: prefix.startsWith("terrapod-obs-") ? 2 : 1,
+ });
+ 
+ return {
+diff --git a/cloudflare-poc/deploy/fixture-config.ts b/cloudflare-poc/deploy/fixture-config.ts
+index aa92faf..f194e55 100644
+--- a/cloudflare-poc/deploy/fixture-config.ts
++++ b/cloudflare-poc/deploy/fixture-config.ts
+@@ -2,7 +2,7 @@ export function fixtureStack(mode: string | undefined) {
+   if (mode !== "fixture") throw new Error("Use --mode fixture with a dedicated stack prefix");
+   const prefix = process.env.TP_FIXTURE_PREFIX ?? "";
+   const subdomain = process.env.TP_WORKERS_SUBDOMAIN ?? "";
+-  if (!/^terrapod-vcs-[a-f0-9]{8,12}$/.test(prefix)) throw new Error("Invalid TP_FIXTURE_PREFIX");
++  if (!/^terrapod-(?:vcs|obs)-[a-f0-9]{8,12}$/.test(prefix)) throw new Error("Invalid TP_FIXTURE_PREFIX");
+   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(subdomain)) throw new Error("Invalid TP_WORKERS_SUBDOMAIN");
+   return { prefix, origin: `https://${prefix}-control.${subdomain}.workers.dev` };
+ }
+diff --git a/cloudflare-poc/deploy/observability-smoke.mjs b/cloudflare-poc/deploy/observability-smoke.mjs
+new file mode 100644
+index 0000000..b434500
+--- /dev/null
++++ b/cloudflare-poc/deploy/observability-smoke.mjs
+@@ -0,0 +1,48 @@
++// Explicitly opt in: creates real resources and runs in the dedicated hosted fixture.
++import assert from "node:assert/strict";
++import { randomBytes } from "node:crypto";
++import { readFile, writeFile } from "node:fs/promises";
++
++const [secretPath, receiptPath] = process.argv.slice(2);
++const prefix = process.env.TP_FIXTURE_PREFIX ?? "", subdomain = process.env.TP_WORKERS_SUBDOMAIN ?? "";
++assert.equal(process.env.TP_HOSTED_SMOKE, "yes", "Set TP_HOSTED_SMOKE=yes to opt in");
++assert.match(prefix, /^terrapod-obs-[a-f0-9]{8,12}$/);
++assert.match(subdomain, /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
++assert.ok(secretPath && receiptPath, "Supply the control secrets file and a new receipt path");
++const { ADMIN_TOKEN: token } = JSON.parse(await readFile(secretPath, "utf8"));
++assert.ok(typeof token === "string" && token.length >= 32);
++const origin = `https://${prefix}-control.${subdomain}.workers.dev`;
++const receipt = { workspace: null, runs: [], completed: false };
++await writeFile(receiptPath, JSON.stringify(receipt), { mode: 0o600, flag: "wx" });
++const save = () => writeFile(receiptPath, JSON.stringify(receipt, null, 2) + "\n", { mode: 0o600 });
++async function request(path, method = "GET", body) {
++  const response = await fetch(origin + path, { method, redirect: "manual", headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
++  assert.ok(response.ok, `${method} ${path.split("?")[0]}: HTTP ${response.status}`);
++  return (await response.json()).data;
++}
++async function waitRun(id, wanted) {
++  const deadline = Date.now() + 600_000;
++  while (Date.now() < deadline) {
++    const run = await request(`/api/v1/runs/${id}`);
++    const status = run.attributes.status;
++    if (wanted.includes(status)) return run;
++    if (["errored", "failed", "canceled", "cancelled", "discarded"].includes(status)) throw new Error(`run ${id} ended ${status}`);
++    await new Promise(resolve => setTimeout(resolve, 3000));
++  }
++  throw new Error(`run ${id} timed out`);
++}
++const ws = await request("/api/tfe/v2/organizations/default/workspaces", "POST", { data: { attributes: { name: `obs-smoke-${randomBytes(5).toString("hex")}` } } });
++receipt.workspace = ws.id; await save();
++const run = await request(`/api/v1/workspaces/${ws.id}/managed-runs`, "POST", { configuration: 'resource "terraform_data" "smoke" { input = "observability-smoke" }' });
++receipt.runs.push(run.id); await save();
++const planned = await waitRun(run.id, ["planned"]);
++assert.match(planned.attributes["plan-digest"], /^[a-f0-9]{64}$/);
++await request(`/api/v1/runs/${run.id}/actions/apply`, "POST", { "plan-digest": planned.attributes["plan-digest"] });
++await waitRun(run.id, ["applied"]);
++const state = await request(`/api/tfe/v2/workspaces/${ws.id}/current-state-version`);
++const stateResponse = await fetch(state.attributes["hosted-state-download-url"], { redirect: "manual" });
++assert.equal(stateResponse.status, 200, "download committed state");
++const value = await stateResponse.json();
++assert.equal(value.resources.find(r => r.type === "terraform_data" && r.name === "smoke").instances[0].attributes.input.value, "observability-smoke");
++receipt.stateVersion = state.id; receipt.completed = true; await save();
++console.log(JSON.stringify({ check: "managed-plan-apply", workspace: ws.id, run: run.id, stateVersion: state.id, receipt: receiptPath }));
+diff --git a/cloudflare-poc/runner/once.mjs b/cloudflare-poc/runner/once.mjs
+index 036473b..ee82d02 100644
+--- a/cloudflare-poc/runner/once.mjs
++++ b/cloudflare-poc/runner/once.mjs
+@@ -21,10 +21,24 @@ const jobToken = process.env.TP_AUTH_TOKEN;
+ const tofu = process.env.TP_TOFU_BIN;
+ if ((!token && !jobToken) || !tofu) throw new Error("A runner credential and TP_TOFU_BIN are required");
+ 
++let currentAttempt = {};
++function event(name, fields = {}) {
++  if (process.env.TP_TELEMETRY_DISABLED !== "true") console.log(JSON.stringify({ event: name, ...currentAttempt, ...fields }));
++}
+ async function request(path, bearer, options = {}) {
++  const started = Date.now();
+   const headers = new Headers(options.headers);
+   headers.set("authorization", "Bearer " + bearer);
+-  return fetch(new URL(path, control), { ...options, headers, redirect: "error" });
++  const operation = path.endsWith("/claim") ? "claim" : path.endsWith("/assignment") ? "assignment" : path.endsWith("/complete") ? "complete" : path.endsWith("/plan") ? "plan" : path.endsWith("/liveness") ? "liveness" : "artifact";
++  try {
++    const response = await fetch(new URL(path, control), { ...options, headers, redirect: "error" });
++    const id = response.headers.get("X-Terrapod-Request-ID");
++    event("runner.control", { operation, status: response.status, duration_ms: Date.now() - started, request_id: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id ?? "") ? id.toLowerCase() : undefined });
++    return response;
++  } catch (error) {
++    event("runner.control", { operation, outcome: "failed", duration_ms: Date.now() - started });
++    throw error;
++  }
+ }
+ 
+ async function expected(response, status, operation) {
+@@ -233,7 +247,7 @@ async function perform(lease, directory, log) {
+   }
+   await execute(directory, ["apply", "-no-color", "-input=false", "approved.tfplan"], lease, variables, log);
+   // Preserve resulting state even if the optional log upload fails.
+-  await publishLog(path, lease.token, log).catch(() => console.error("Run log upload failed"));
++  await publishLog(path, lease.token, log).catch(() => event("runner.log", { outcome: "failed" }));
+ 
+   const state = await readStateSnapshot(statePath);
+   if (baseline && stateFingerprints(state).content === baseline.content) {
+@@ -298,19 +312,24 @@ if (jobToken) {
+ if (claim.status !== 204) {
+   await expected(claim, 200, "Claim run");
+   const lease = await claim.json();
++  if (/^run-[a-f0-9-]{36}$/.test(lease.id) && (lease.phase === "plan" || lease.phase === "apply")) {
++    currentAttempt = { run_id: lease.id, phase: lease.phase, attempt_id: lease.id + ":" + lease.phase };
++  }
++  event("runner.attempt", { outcome: "started" });
+   if (jobToken && lease.phase !== process.env.TP_PHASE) throw new Error("Job lease phase differs");
+   const directory = await mkdtemp(join(tmpdir(), "terrapod-run-"));
+   await chmod(directory, 0o700);
+   const log = createLog();
+   try {
+     await perform(lease, directory, log);
++    event("runner.attempt", { outcome: "completed" });
+   } catch (error) {
+     await publishLog("/internal/runner/runs/" + lease.id + "/", lease.token, log).catch(() => undefined);
+     const response = await request("/internal/runner/runs/" + lease.id + "/complete", lease.token, {
+       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ outcome: "failure" }),
+     }).catch(() => undefined);
+     await response?.body?.cancel();
+-    console.error(error.message);
++    event("runner.attempt", { outcome: "failed" });
+     process.exitCode = 1;
+   } finally {
+     await rm(directory, { recursive: true, force: true });
+diff --git a/cloudflare-poc/src/compute.ts b/cloudflare-poc/src/compute.ts
+index 08cc3d5..fa7fa6b 100644
+--- a/cloudflare-poc/src/compute.ts
++++ b/cloudflare-poc/src/compute.ts
+@@ -1,8 +1,10 @@
++import { attemptFields, logEvent, normalizedRequestId } from "./observability";
+ import { isFixtureTransfer } from "./fixture-transfers";
+ import { DurableObject } from "cloudflare:workers";
+ import { equalSecret } from "./http";
+ 
+ interface ComputeEnv {
++  TP_TELEMETRY_DISABLED?: string;
+   GATEWAY: DurableObjectNamespace<GatewayContainer>;
+   RUNNER: DurableObjectNamespace<RunnerContainer>;
+   CONTROL_URL: string;
+@@ -21,6 +23,7 @@ interface ComputeEnv {
+ interface Assignment {
+   run: string;
+   phase: "plan" | "apply";
++  request_id?: string;
+ }
+ 
+ const gatewayPort = 8443;
+@@ -48,11 +51,12 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+           ...(this.env.FIXTURE_HTTP_TRANSFERS === "true" ? { TP_FIXTURE_BOUND_STAGING: "true" } :
+             { TP_TLS_CERT_PEM: this.env.TLS_CERT_PEM, TP_TLS_KEY_PEM: this.env.TLS_KEY_PEM }),
+           TP_LISTEN: "0.0.0.0:8443",
++          ...(this.env.TP_TELEMETRY_DISABLED ? { TP_TELEMETRY_DISABLED: this.env.TP_TELEMETRY_DISABLED } : {}),
+           ...(this.env.OPERATOR_STATE_ENABLED === "true" ? { TP_OPERATOR_STATE_ENABLED: "true", TP_INTERNAL_LISTEN: "0.0.0.0:8080" } : {}),
+           ...(this.env.UPSTREAM_ARTIFACTS_ENABLED === "true" ? { TP_UPSTREAM_ARTIFACTS_ENABLED: "true" } : {}),
+           ...(this.env.CONTROL_PROXY_ENABLED === "true" ? { TP_CONTROL_PROXY_ENABLED: "true" } : {}),
+         } });
+-        console.log(JSON.stringify({ event: "terrapod.gateway.cold_start" }));
++        logEvent("terrapod.gateway.cold_start", {}, this.env.TP_TELEMETRY_DISABLED);
+         await scheduler.wait(1000);
+       }
+     });
+@@ -116,6 +120,7 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+     try {
+       await this.startGateway(container);
+       const port = container.getTcpPort(publicUpload ? gatewayPort : gatewayInternalPort);
++      const probeStarted = Date.now();
+       let ready = false;
+       for (let attempt = 0; attempt < 40; attempt++) {
+         try {
+@@ -126,6 +131,8 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+         } catch { /* retry only the readiness probe */ }
+         await scheduler.wait(250);
+       }
++      logEvent("gateway.process_ready", { outcome: ready ? "ready" : "timeout",
++        duration_ms: Date.now() - probeStarted }, this.env.TP_TELEMETRY_DISABLED);
+       if (!ready) return new Response(null, { status: 503 });
+       return await port.fetch(new Request("http://container" + path + new URL(request.url).search, request));
+     } finally {
+@@ -139,7 +146,7 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+       const container = this.ctx.container;
+       if (this.active === 0 && container?.running) {
+         await container.destroy();
+-        console.log(JSON.stringify({ event: "terrapod.gateway.idle_stop" }));
++        logEvent("terrapod.gateway.idle_stop", {}, this.env.TP_TELEMETRY_DISABLED);
+       }
+     });
+   }
+@@ -188,15 +195,16 @@ export class RunnerContainer extends DurableObject<ComputeEnv> {
+       TP_RUN_ID: assignment.run,
+       TP_RUN_PHASE: assignment.phase,
+       TP_TOFU_BIN: "/usr/local/bin/tofu",
++      ...(this.env.TP_TELEMETRY_DISABLED ? { TP_TELEMETRY_DISABLED: this.env.TP_TELEMETRY_DISABLED } : {}),
+     } });
+     // The one-shot runner exits after its attempt. This upper bound covers the claim lease.
+     await container.setInactivityTimeout(25 * 60_000);
+-    console.log(JSON.stringify({ event: "terrapod.runner.started", run: assignment.run, phase: assignment.phase }));
+-    const attempt = { run: assignment.run, phase: assignment.phase };
++    logEvent("terrapod.runner.started", { ...attemptFields(assignment.run, assignment.phase), request_id: assignment.request_id }, this.env.TP_TELEMETRY_DISABLED);
++    const attempt = { ...attemptFields(assignment.run, assignment.phase), request_id: assignment.request_id };
+     this.ctx.waitUntil(container.monitor().then(() => {
+-      console.log(JSON.stringify({ event: "terrapod.runner.exited", ...attempt }));
++      logEvent("terrapod.runner.exited", attempt, this.env.TP_TELEMETRY_DISABLED);
+     }).catch(() => {
+-      console.error(JSON.stringify({ event: "terrapod.runner.exit_failed", ...attempt }));
++      logEvent("terrapod.runner.exit_failed", attempt, this.env.TP_TELEMETRY_DISABLED);
+     }));
+     });
+   }
+@@ -237,7 +245,7 @@ export default {
+     const job = /^\/run\/(run-[a-f0-9-]{36})\/(plan|apply)$/.exec(pathname);
+     if (!job || request.method !== "POST") return new Response(null, { status: 404 });
+     const phase = job[2] === "plan" ? "plan" : "apply";
+-    await env.RUNNER.getByName(job[1] + ":" + phase).schedule({ run: job[1], phase });
++    await env.RUNNER.getByName(job[1] + ":" + phase).schedule({ run: job[1], phase, request_id: normalizedRequestId(request.headers.get("X-Terrapod-Request-ID")) });
+     return new Response(null, { status: 202 });
+   },
+ } satisfies ExportedHandler<ComputeEnv>;
+diff --git a/cloudflare-poc/src/control.ts b/cloudflare-poc/src/control.ts
+index 0a9f402..e12766f 100644
+--- a/cloudflare-poc/src/control.ts
++++ b/cloudflare-poc/src/control.ts
+@@ -1,3 +1,4 @@
++import { attemptFields, logEvent, normalizedRequestId, REQUEST_ID_HEADER } from "./observability";
+ import { driftAttributes, setDriftSettings } from "./drift";
+ import { handleVcsConnections } from "./vcs-connections";
+ import { prepareVcsBinding, specifiesVcs, vcsBindingResource, vcsEnabled, vcsRefs, vcsWebhook, type VcsEnv } from "./vcs";
+@@ -26,9 +27,12 @@ export interface StateEvent {
+   kind: string;
+   created_at: number;
+   serial: number;
++  enqueued_at?: number;
++  request_id?: string;
+ }
+ 
+ export interface ControlEnv extends VcsEnv {
++  TP_TELEMETRY_DISABLED?: string;
+   MAINTENANCE_MODE?: string;
+   COMPUTE?: Fetcher;
+   OPERATOR_GATEWAY?: Fetcher;
+@@ -96,6 +100,7 @@ interface StateVersion {
+   id: string;
+   workspace_id: string;
+   actor: string;
++  recovery_reason?: string | null;
+   fence: number;
+   serial: number;
+   lineage: string;
+@@ -361,6 +366,9 @@ async function reserve(request: Request, env: ControlEnv, ws: Workspace, who: Ac
+   ).bind(key, who.id, serial, lineage, md5, created + grantTTL, created, who.identityTokenHash ?? null, who.runnerLeaseHash ?? null, who.runnerLeaseNonce ?? null, ws.id, who.id, ws.fence, ws.latest_version,
+     ...(who.grants ? [who.id, who.identityTokenHash] : []), ...(who.run ? [who.runnerLeaseHash, who.runnerLeaseNonce] : [])).first<StateVersion>();
+   if (!reservation) throw new HttpError(409, "Workspace lock or current state changed");
++  logEvent("state.reserve", { request_id: normalizedRequestId(request.headers.get(REQUEST_ID_HEADER)),
++    event_id: reservation.id, ...attemptFields(who.run ? who.id.slice(4) : undefined, "apply"),
++    outcome: "reserved" }, env.TP_TELEMETRY_DISABLED);
+   return json({ data: stateResource(request, env, reservation, true) }, 201);
+ }
+ 
+@@ -467,13 +475,16 @@ async function startTransfer(request: Request, env: ControlEnv, sv: StateVersion
+   const uploadURL = await storageGrant(request, env, sv, transfer);
+   await env.DB.prepare("INSERT INTO transfers (id, version_id, wrapped_key, expires_at) VALUES (?, ?, ?, ?)")
+     .bind(transferID, sv.id, wrapped, expiry).run();
++  logEvent("transfer.reserve", { request_id: normalizedRequestId(request.headers.get(REQUEST_ID_HEADER)),
++    event_id: sv.id, transfer_id: transferID, ...attemptFields(sv.actor.startsWith("run:") ? sv.actor.slice(4) : undefined, "apply"),
++    outcome: "reserved" }, env.TP_TELEMETRY_DISABLED);
+   return Response.json({
+     transferId: transferID, key, uploadURL, local: env.LOCAL_STAGING === "true",
+     maxBytes: maxState, expectedMD5: sv.md5, lineage: sv.lineage, serial: sv.serial,
+   });
+ }
+ 
+-async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Transfer, input: Record<string, unknown>): Promise<Response> {
++async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Transfer, input: Record<string, unknown>, requestID?: string): Promise<Response> {
+   const size = integer(input.size, 1, maxState, "state size");
+   const md5 = string(input.md5, md5Pattern, "state digest");
+   const sha256 = string(input.sha256, shaPattern, "state SHA-256");
+@@ -528,6 +539,9 @@ async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Trans
+     }
+     throw new HttpError(409, "Workspace lock, lineage, or state version advanced");
+   }
++  logEvent("transfer.commit", { request_id: requestID, event_id: sv.id, transfer_id: transfer.id,
++    ...attemptFields(sv.actor.startsWith("run:") ? sv.actor.slice(4) : undefined, "apply"),
++    outcome: sv.recovery_reason ? "recovered" : "committed" }, env.TP_TELEMETRY_DISABLED);
+   return new Response(null, { status: 200 });
+ }
+ 
+@@ -550,7 +564,7 @@ async function transferRoutes(request: Request, env: ControlEnv, pathname: strin
+   if (!transferID || !uploadID.test(transferID)) throw new HttpError(404, "Not found");
+   const transfer = await getTransfer(env, transferID, sv.id);
+   if (request.method === "POST" && action === "commit") {
+-    return finishTransfer(env, sv, transfer, await body(request));
++    return finishTransfer(env, sv, transfer, await body(request), normalizedRequestId(request.headers.get(REQUEST_ID_HEADER)));
+   }
+   if (request.method === "PUT" && action === "stage" && env.LOCAL_STAGING === "true") {
+     if (transfer.expires_at <= now()) throw new HttpError(403, "Upload expired");
+@@ -1070,7 +1084,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
+     const localFixture = Boolean(env.OPERATOR_GATEWAY);
+     if (!localFixture && !env.COMPUTE) throw new HttpError(503, "State gateway unavailable");
+     const forwarded = new Request(localFixture ? target : new URL(pathname, "https://compute"), {
+-      method: "POST", headers: { authorization, "X-Terrapod-Internal": env.TRANSFER_TOKEN }, redirect: "manual",
++      method: "POST", headers: { authorization, "X-Terrapod-Internal": env.TRANSFER_TOKEN, "X-Terrapod-Request-ID": normalizedRequestId(request.headers.get("X-Terrapod-Request-ID")) ?? crypto.randomUUID() }, redirect: "manual",
+     });
+     const response = await (env.OPERATOR_GATEWAY ?? env.COMPUTE!).fetch(forwarded);
+     if (response.status >= 300 && response.status < 400) throw new HttpError(502, "Unexpected gateway redirect");
+diff --git a/cloudflare-poc/src/index.ts b/cloudflare-poc/src/index.ts
+index 38d44db..bdc7576 100644
+--- a/cloudflare-poc/src/index.ts
++++ b/cloudflare-poc/src/index.ts
+@@ -1,7 +1,8 @@
+ import { isFixtureTransfer } from "./fixture-transfers";
+ import { scheduleDrift } from "./drift";
++import { REQUEST_ID_HEADER, requestId, logEvent, spanAttributes, attemptFields, normalizedRequestId } from "./observability";
+ import { pollVcs, publishVcsStatuses, resolveVcsConfiguration, vcsEnabled } from "./vcs";
+-import { DurableObject } from "cloudflare:workers";
++import { DurableObject, tracing } from "cloudflare:workers";
+ import { handle, sweepExpiredTransfers, type ControlEnv, type StateEvent, type Workspace } from "./control";
+ import { HttpError, json, now } from "./http";
+ import { autoConfirmRuns, expireRuns } from "./runs";
+@@ -86,28 +87,35 @@ export class StateEvents extends DurableObject<ControlEnv> {
+     }
+     if (path !== "/event" || request.method !== "POST") return new Response(null, { status: 404 });
+ 
+-    const event = await request.json<StateEvent>();
++    const { enqueued_at: _enqueuedAt, request_id: _requestId, ...event } = await request.json<StateEvent>();
++    let applied = false;
+     await this.ctx.storage.transaction(async transaction => {
++      applied = false;
+       const previous = await transaction.get<StateEvent>("latest");
+       if (previous && previous.serial >= event.serial) return;
+       await transaction.put("latest", event);
++      applied = true;
+     });
+-    return new Response(null, { status: 204 });
++    logEvent("outbox.apply", { event_id: /^sv-[a-f0-9-]{36}$/.test(event.id) ? event.id : undefined, request_id: normalizedRequestId(request.headers.get(REQUEST_ID_HEADER)), outcome: applied ? "applied" : "duplicate_or_stale" }, this.env.TP_TELEMETRY_DISABLED);
++    return new Response(null, { status: 204, headers: { "X-Terrapod-Event-Verdict": applied ? "applied" : "duplicate_or_stale" } });
+   }
+ }
+ 
+-async function relay(env: ControlEnv): Promise<void> {
++async function relay(env: ControlEnv, request_id?: string, event_id?: string): Promise<void> {
+   const pending = await env.DB.prepare(
+     "SELECT o.id, o.workspace_id, o.kind, o.created_at, sv.serial FROM outbox o JOIN state_versions sv ON sv.id = o.id" +
+     " WHERE o.delivered_at IS NULL ORDER BY o.created_at, o.id LIMIT 50",
+   ).all<StateEvent>();
+   if (pending.results.length) {
+-    await env.OUTBOX.sendBatch(pending.results.map(message => ({ body: message })));
++    const enqueued_at = Date.now();
++    await env.OUTBOX.sendBatch(pending.results.map(message => ({ body: { ...message, enqueued_at, request_id: message.id === event_id ? request_id : undefined } })));
++    for (const message of pending.results) logEvent("outbox.enqueue", { event_id: /^sv-[a-f0-9-]{36}$/.test(message.id) ? message.id : undefined, request_id: message.id === event_id ? request_id : undefined, d1_delay_ms: Math.max(0, enqueued_at - message.created_at * 1000) }, env.TP_TELEMETRY_DISABLED);
+   }
+ }
+ 
+-async function dispatchRun(compute: Fetcher, id: string, phase: "plan" | "apply"): Promise<void> {
+-  const response = await compute.fetch("https://compute/run/" + id + "/" + phase, { method: "POST" });
++async function dispatchRun(compute: Fetcher, id: string, phase: "plan" | "apply", request_id?: string, disabled?: string): Promise<void> {
++  const response = await compute.fetch("https://compute/run/" + id + "/" + phase, { method: "POST", headers: request_id ? { [REQUEST_ID_HEADER]: request_id } : undefined });
++  logEvent("runner.dispatch", { ...attemptFields(id, phase), request_id, status: response.status }, disabled);
+   await response.body?.cancel();
+   if (!response.ok) throw new Error("Runner dispatch was not accepted");
+ }
+@@ -119,21 +127,36 @@ async function dispatchRuns(env: ControlEnv): Promise<void> {
+     "SELECT id, status FROM managed_runs WHERE status IN ('queued', 'apply_queued') AND runner_policy <> 'private'" +
+     " ORDER BY created_at, id LIMIT 8",
+   ).all<{ id: string; status: "queued" | "apply_queued" }>();
+-  await Promise.all(queued.results.map(run => dispatchRun(compute, run.id, run.status === "queued" ? "plan" : "apply")));
++  await Promise.all(queued.results.map(run => dispatchRun(compute, run.id, run.status === "queued" ? "plan" : "apply", undefined, env.TP_TELEMETRY_DISABLED)));
+ }
+ 
+ export default {
+   async fetch(request, env, ctx) {
++    const correlation = requestId(request, env.TRANSFER_TOKEN);
++    const started = Date.now();
++    const path = new URL(request.url).pathname;
++    const match = /^\/internal\/transfers\/sv-[a-f0-9-]{36}\/(start|stage|commit)(?:\/(upl-[a-f0-9-]{36}))?$/.exec(path);
++    const runner = /^\/internal\/runner\/runs\/(run-[a-f0-9-]{36})\/(assignment|liveness|complete|plan|log|config|state|secrets)$/.exec(path);
++    const fields = { request_id: correlation, operation: match ? "transfer." + match[1] : runner ? "runner." + runner[2] : path === "/internal/runner/claim" ? "runner.claim" : path.startsWith("/internal/") ? "internal" : "public", transfer_id: match?.[2], run_id: runner?.[1] };
++    spanAttributes({ tracing }, fields, env.TP_TELEMETRY_DISABLED);
++    const respond = (response: Response) => {
++      const headers = new Headers(response.headers);
++      headers.set(REQUEST_ID_HEADER, correlation);
++      logEvent("request.complete", { ...fields, upstream_request_id: normalizedRequestId(response.headers.get(REQUEST_ID_HEADER)), status: response.status, duration_ms: Date.now() - started }, env.TP_TELEMETRY_DISABLED);
++      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
++    };
+     if (env.MAINTENANCE_MODE === "true") {
+-      return Response.json({ errors: [{ status: "503", title: "Control plane temporarily unavailable" }] }, {
++      return respond(Response.json({ errors: [{ status: "503", title: "Control plane temporarily unavailable" }] }, {
+         status: 503, headers: { "content-type": "application/vnd.api+json", "retry-after": "60", "cache-control": "no-store" },
+-      });
++      }));
+     }
+     try {
+       if (env.FIXTURE_HTTP_TRANSFERS === "true" && env.COMPUTE && isFixtureTransfer(request)) {
+-        return env.COMPUTE.fetch(request);
++        return respond(await env.COMPUTE.fetch(request));
+       }
+-      const result = await handle(request, env);
++      const forwardedHeaders = new Headers(request.headers);
++      forwardedHeaders.set(REQUEST_ID_HEADER, correlation);
++      const result = await handle(new Request(request, { headers: forwardedHeaders }), env);
+       const pathname = new URL(request.url).pathname;
+       if (result.ok && request.method === "POST" && /^\/api\/(?:v1|terrapod\/v1)\/(?:vcs-poll|vcs-events\/(?:github|gitlab))$/.test(pathname)) {
+         ctx.waitUntil(pollVcs(env).then(() => Promise.all([dispatchRuns(env),publishVcsStatuses(env)]))
+@@ -141,29 +164,28 @@ export default {
+       }
+       if (result.ok && request.method === "POST" && pathname.includes("/commit/") &&
+           pathname.startsWith("/internal/transfers/")) {
+-        ctx.waitUntil(relay(env).catch(() => console.error(JSON.stringify({ event: "outbox.relay_failed" }))));
++        ctx.waitUntil(relay(env, correlation, pathname.split("/")[3]).catch(() => logEvent("outbox.relay_failed", { request_id: correlation }, env.TP_TELEMETRY_DISABLED)));
+       }
+       if (result.ok && request.method === "PUT" && /^\/internal\/runner\/runs\/run-[a-f0-9-]{36}\/plan$/.test(pathname)) {
+         ctx.waitUntil(autoConfirmRuns(env).then(() => env.COMPUTE ? dispatchRuns(env) : undefined)
+-          .catch(() => console.error(JSON.stringify({ event: "runner.auto_confirm_failed" }))));
++          .catch(() => logEvent("runner.auto_confirm_failed", { request_id: correlation }, env.TP_TELEMETRY_DISABLED)));
+       }
+       if (env.COMPUTE && result.ok && request.method === "POST" &&
+           (pathname.endsWith("/managed-runs") || pathname.endsWith("/actions/apply"))) {
+         const compute = env.COMPUTE;
+         const phase = pathname.endsWith("/actions/apply") ? "apply" : "plan";
+         ctx.waitUntil(result.clone().json<{ data: { id: string; attributes: { "runner-policy": string } } }>().then(
+-          ({ data }) => data.attributes["runner-policy"] === "private" ? undefined : dispatchRun(compute, data.id, phase),
+-        ).catch(() => console.error(JSON.stringify({ event: "runner.dispatch_failed" }))));
++          ({ data }) => data.attributes["runner-policy"] === "private" ? undefined : dispatchRun(compute, data.id, phase, correlation, env.TP_TELEMETRY_DISABLED),
++        ).catch(() => logEvent("runner.dispatch_failed", { request_id: correlation }, env.TP_TELEMETRY_DISABLED)));
+       }
+-      return result;
++      return respond(result);
+     } catch (error) {
+       if (error instanceof HttpError) {
+-        return json({ errors: [{ status: String(error.status), title: error.message }] }, error.status);
++        return respond(json({ errors: [{ status: String(error.status), title: error.message }] }, error.status));
+       }
+       // Keep tokens, upload URLs, raw SQL, and payload bytes out of operational logs.
+-      const requestId = crypto.randomUUID();
+-      console.error(JSON.stringify({ event: "request.failed", requestId, method: request.method }));
+-      return json({ errors: [{ status: "503", title: "Control plane unavailable", id: requestId }] }, 503);
++      logEvent("request.failed", { request_id: correlation }, env.TP_TELEMETRY_DISABLED);
++      return respond(json({ errors: [{ status: "503", title: "Control plane unavailable", id: correlation }] }, 503));
+     }
+   },
+   async scheduled(_controller, env) {
+@@ -184,16 +206,27 @@ export default {
+       return;
+     }
+     for (const message of batch.messages) {
++      const queueFields = {
++        event_id: typeof message.body?.id === "string" && /^sv-[a-f0-9-]{36}$/.test(message.body.id) ? message.body.id : undefined,
++        request_id: typeof message.body?.request_id === "string" ? normalizedRequestId(message.body.request_id) : undefined,
++        queue_delay_ms: message.timestamp ? Math.max(0, Date.now() - message.timestamp.getTime()) : undefined,
++        delivery_attempt: message.attempts,
++      };
+       try {
+         const response = await env.STATE_EVENTS.getByName(message.body.workspace_id).fetch("https://events/event", {
+           method: "POST",
++          headers: queueFields.request_id ? { [REQUEST_ID_HEADER]: queueFields.request_id } : undefined,
+           body: JSON.stringify(message.body),
+         });
+         if (!response.ok) throw new Error("State event rejected");
+         await env.DB.prepare("UPDATE outbox SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL")
+           .bind(now(), message.body.id).run();
+         message.ack();
++        const verdict = response.headers.get("X-Terrapod-Event-Verdict");
++        const outcome = verdict === "applied" || verdict === "duplicate_or_stale" ? verdict : "unknown";
++        logEvent("outbox.consume", { ...queueFields, outcome }, env.TP_TELEMETRY_DISABLED);
+       } catch {
++        logEvent("outbox.consume", { ...queueFields, outcome: "retry" }, env.TP_TELEMETRY_DISABLED);
+         message.retry();
+       }
+     }
+diff --git a/cloudflare-poc/src/listeners.ts b/cloudflare-poc/src/listeners.ts
+index 18b0b1b..ae4f158 100644
+--- a/cloudflare-poc/src/listeners.ts
++++ b/cloudflare-poc/src/listeners.ts
+@@ -1,3 +1,4 @@
++import { attemptFields, logEvent, normalizedRequestId } from "./observability";
+ import { createHash, X509Certificate } from "node:crypto";
+ import { body, HttpError, integer, json, now, string } from "./http";
+ import { claimAttempt, privateToken, type Run } from "./runs";
+@@ -184,6 +185,7 @@ export async function listenerRoutes(request: Request, env: ControlEnv, path: st
+       " AND status IN ('planning','applying') AND lease_expires > unixepoch() AND" + activeListener + " RETURNING id",
+     ).bind(input.job_name, input.job_namespace, run.id, run.lease_nonce, listener.id, fingerprint, fingerprint).first();
+     if (!result) throw new HttpError(409, "Attempt lease moved");
++    logEvent("runner.job_launched", { ...attemptFields(run.id, phase(run)), request_id: normalizedRequestId(request.headers.get("X-Terrapod-Request-ID")) }, env.TP_TELEMETRY_DISABLED);
+     return new Response(null, { status: 204 });
+   }
+   if (!runMatch[2] && request.method === "PATCH" && (await body(request)).status === "errored") {
+@@ -193,6 +195,7 @@ export async function listenerRoutes(request: Request, env: ControlEnv, path: st
+       " AND lease_expires > unixepoch() AND" + activeListener + " RETURNING id",
+     ).bind(now(), run.id, run.lease_nonce, listener.id, fingerprint, fingerprint).first();
+     if (!updated) throw new HttpError(409,"Listener authorization or attempt lease changed");
++    logEvent("runner.callback", { ...attemptFields(run.id, phase(run)), request_id: normalizedRequestId(request.headers.get("X-Terrapod-Request-ID")), outcome: "failed" }, env.TP_TELEMETRY_DISABLED);
+     return new Response(null, { status: 204 });
+   }
+   throw new HttpError(404, "Listener route not found");
+diff --git a/cloudflare-poc/src/observability.ts b/cloudflare-poc/src/observability.ts
+new file mode 100644
+index 0000000..9bec27b
+--- /dev/null
++++ b/cloudflare-poc/src/observability.ts
+@@ -0,0 +1,31 @@
++import { equalSecret } from "./http";
++
++export const REQUEST_ID_HEADER = "X-Terrapod-Request-ID";
++const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++export function normalizedRequestId(value: string | null): string | undefined {
++  return value && uuid.test(value) ? value.toLowerCase() : undefined;
++}
++export function requestId(request: Request, transferToken?: string): string {
++  const path = new URL(request.url).pathname;
++  const trusted = path.startsWith("/internal/") && !!transferToken &&
++    equalSecret(request.headers.get("authorization") ?? "", "Bearer " + transferToken);
++  return (trusted && normalizedRequestId(request.headers.get(REQUEST_ID_HEADER))) || crypto.randomUUID();
++}
++export function logEvent(event: string, fields: Record<string, string | number | boolean | undefined> = {}, disabled?: string): void {
++  if (disabled === "true") return;
++  console.log({ event, ...fields });
++}
++export function spanAttributes(ctx: unknown, fields: Record<string, string | number | boolean | undefined>, disabled?: string): void {
++  if (disabled === "true") return;
++  const tracing = (ctx as { tracing?: { getActiveSpan?: () => { setAttribute?: (key: string, value: string | number | boolean) => void } | undefined } })?.tracing;
++  let span;
++  try { span = tracing?.getActiveSpan?.(); } catch { return; }
++  if (!span?.setAttribute) return;
++  for (const [key, value] of Object.entries(fields)) if (value !== undefined) {
++    try { span.setAttribute("terrapod." + key, value); } catch { /* Telemetry must not fail requests. */ }
++  }
++}
++export function attemptFields(run: string | undefined, phase: string | undefined) {
++  if (!run || !/^run-[a-f0-9-]{36}$/.test(run) || (phase !== "plan" && phase !== "apply")) return {};
++  return { run_id: run, phase, attempt_id: run + ":" + phase };
++}
+diff --git a/cloudflare-poc/src/run-logs.ts b/cloudflare-poc/src/run-logs.ts
+index d5c4bc5..c2aa995 100644
+--- a/cloudflare-poc/src/run-logs.ts
++++ b/cloudflare-poc/src/run-logs.ts
+@@ -1,5 +1,5 @@
+ import { createHash } from "node:crypto";
+-import { HttpError, now } from "./http";
++import { hash, HttpError, now } from "./http";
+ import type { ControlEnv } from "./control";
+ import type { Run } from "./runs";
+ 
+@@ -18,7 +18,7 @@ export async function uploadRunLog(request: Request, env: Pick<ControlEnv, "DB"
+   if (bytes.byteLength !== length) throw new HttpError(422, "Log length differs from its declaration");
+   const digest = createHash("sha256").update(new Uint8Array(bytes)).digest("hex");
+   const phase = run.status === "planning" ? "plan" : "apply";
+-  const key = run.id + "/logs/" + phase + "/" + run.lease_nonce + "/" + digest;
++  const key = run.id + "/logs/" + phase + "/" + hash(run.lease_nonce).toString("hex") + "/" + digest;
+   await env.ARTIFACTS.put(key, bytes, { onlyIf: { etagDoesNotMatch: "*" } });
+   const result = await env.DB.prepare("UPDATE run_attempts SET log_key = ?, log_sha256 = ?" +
+     " WHERE run_id = ? AND phase = ? AND nonce = ? AND (log_key IS NULL OR log_sha256 = ?)" +
+diff --git a/cloudflare-poc/src/runs.ts b/cloudflare-poc/src/runs.ts
+index 5d04647..eeedb66 100644
+--- a/cloudflare-poc/src/runs.ts
++++ b/cloudflare-poc/src/runs.ts
+@@ -1,3 +1,4 @@
++import { attemptFields, logEvent } from "./observability";
+ import { isVcsWorkspace, vcsEnabled, type VcsEnv } from "./vcs";
+ import { createHash, createHmac } from "node:crypto";
+ import { body, hash, HttpError, json, now, record, requireBearer, string } from "./http";
+@@ -5,6 +6,7 @@ import { uploadRunLog } from "./run-logs";
+ import { plaintext } from "./envelope";
+ 
+ interface RunEnv extends VcsEnv {
++  TP_TELEMETRY_DISABLED?: string;
+   DB: D1Database;
+   ARTIFACTS: R2Bucket;
+   RUNNER_TOKEN: string;
+@@ -211,11 +213,12 @@ export async function changeRun(request: Request, env: RunEnv, run: Run, action:
+ }
+ 
+ export async function expireRuns(env: RunEnv): Promise<void> {
+-  await env.DB.prepare(
++  const expired = await env.DB.prepare(
+     "UPDATE managed_runs SET status = CASE WHEN status = 'applying' THEN 'state_diverged' ELSE 'failed' END," +
+     " updated_at = ? WHERE id IN (SELECT id FROM managed_runs WHERE status IN ('planning', 'applying')" +
+     " AND lease_expires <= ? ORDER BY lease_expires LIMIT 50)",
+   ).bind(now(), now()).run();
++  if (expired.meta?.changes) logEvent("runner.expired", { count: expired.meta.changes }, env.TP_TELEMETRY_DISABLED);
+ }
+ 
+ /** Reconcile automatic approvals after plan commit or a controller restart. */
+@@ -305,8 +308,8 @@ export async function claimAttempt(env: RunEnv, owner: string, assignedRun: stri
+   ).bind(hash(token).toString("hex"), now() + leaseSeconds, owner, nonce, now(), pool, owner, owner, listenerFingerprint, listenerFingerprint, listenerFingerprint, owner, owner,
+     ...(env.PRIMARY_PRIVATE_RUNNER === "true" ? [owner, owner] : []),
+     assignedRun, assignedRun, queuedState, queuedState).first<Run>();
+-  console.log(JSON.stringify({ event: "runner.claim", owner, assignment: assignedRun, run: run?.id ?? null,
+-    phase: run ? assignment(run, token).phase : null }));
++  const phase = run ? assignment(run, token).phase : undefined;
++  logEvent("runner.claim", { owner: pool, outcome: run ? "claimed" : "empty", ...attemptFields(run?.id, phase) }, env.TP_TELEMETRY_DISABLED);
+   return run ? { run, token } : null;
+ }
+ 
+diff --git a/cloudflare-poc/src/upstream-runner.ts b/cloudflare-poc/src/upstream-runner.ts
+index 809988d..c53001a 100644
+--- a/cloudflare-poc/src/upstream-runner.ts
++++ b/cloudflare-poc/src/upstream-runner.ts
+@@ -1,6 +1,6 @@
+ import { createHash } from "node:crypto";
+ import { plaintext } from "./envelope";
+-import { HttpError } from "./http";
++import { hash, HttpError } from "./http";
+ import { readPlan, runByID, runnerArtifact, type Run } from "./runs";
+ import { restoredTransfer } from "./deleted-workspaces";
+ import type { ControlEnv } from "./control";
+@@ -50,7 +50,7 @@ export async function upstreamRunnerWrite(request: Request, env: ControlEnv, run
+   if (bytes.byteLength !== length) throw new HttpError(422, "Artifact length differs from its declaration");
+   const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), b => b.toString(16).padStart(2, "0")).join("");
+   const part = kind === "plan-file" ? "plan" : kind === "lock-file" ? "lock" : "tar";
+-  const key = `${run.id}/upstream-${part}/${run.lease_nonce}/${digest}`;
++  const key = `${run.id}/upstream-${part}/${hash(run.lease_nonce).toString("hex")}/${digest}`;
+   await env.ARTIFACTS.put(key, bytes, { onlyIf: { etagDoesNotMatch: "*" } });
+   // part is chosen from the closed set above, never from user input.
+   const receipt = await env.DB.prepare(`UPDATE run_attempts SET upstream_${part}_key = ?, upstream_${part}_digest = ?` +
+@@ -184,7 +184,7 @@ export async function upstreamPostResultArtifact(request: Request, env: ControlE
+   }
+   const slot = kind === "plan-json-output" ? "upstream_json" : "log";
+   const digestColumn = slot === "log" ? "log_sha256" : "upstream_json_digest";
+-  const key = `${run.id}/${slot}/${phase}/${run.lease_nonce}/${crypto.randomUUID()}`;
++  const key = `${run.id}/${slot}/${phase}/${hash(run.lease_nonce).toString("hex")}/${crypto.randomUUID()}`;
+   // The journal exists before the object write, making crash-after-write
+   // candidates discoverable without exposing or deleting committed receipts.
+   await env.DB.prepare("INSERT INTO upstream_artifact_uploads (object_key,run_id,phase,nonce,expires_at,status)" +
+diff --git a/cloudflare-poc/test/control.test.mjs b/cloudflare-poc/test/control.test.mjs
+index 3a2e545..38b2d34 100644
+--- a/cloudflare-poc/test/control.test.mjs
++++ b/cloudflare-poc/test/control.test.mjs
+@@ -86,6 +86,7 @@ before(async () => {
+       bindings: {
+         ADMIN_TOKEN: admin, TRANSFER_TOKEN: gatewayToken, RUNNER_TOKEN: runnerToken,
+         GRANT_SIGNING_KEY: grantKey,
++        TP_TELEMETRY_DISABLED: process.env.TP_TEST_DISABLE_TELEMETRY ?? "false",
+         TRANSFER_URL: transfer, PUBLIC_URL: proxyOrigin, LOCAL_STAGING: "true", OPERATOR_STATE_GATEWAY_ENABLED: "true",
+       },
+       d1Databases: { DB: "control-db" },
+@@ -1362,6 +1363,9 @@ test("managed execution applies the reviewed native OpenTofu plan and commits th
+     serial: restored.serial, lineage: restored.lineage, md5: createHash("md5").update(compact).digest("hex"),
+   }), 201);
+   assert.equal((await upload(recovery, compact)).status, 200);
++  assert.equal((await db.prepare("SELECT action FROM audit WHERE id=?").bind(recovery.id).first()).action, "state.recovered");
++  assert.equal((await db.prepare("SELECT count(*) AS count FROM run_attempts WHERE run_id=? AND phase='apply'").bind(admitted.id).first()).count, 1);
++  assert.equal((await db.prepare("SELECT count(*) AS count FROM state_versions WHERE workspace_id=? AND committed_at IS NOT NULL").bind(workspace).first()).count, 2);
+ 
+   const unchanged = await admit();
+   await launch();
+diff --git a/cloudflare-poc/test/fixture-profile.test.mjs b/cloudflare-poc/test/fixture-profile.test.mjs
+index 5562143..65cdfe8 100644
+--- a/cloudflare-poc/test/fixture-profile.test.mjs
++++ b/cloudflare-poc/test/fixture-profile.test.mjs
+@@ -3,6 +3,7 @@ import { test } from "node:test";
+ import control from "../cloudflare.config.ts";
+ import broker from "../broker/cloudflare.config.ts";
+ import compute from "../compute/cloudflare.config.ts";
++import listenerCa from "../listener-ca/cloudflare.config.ts";
+ 
+ test("only an explicitly named fixture is deployable, with one public Worker", () => {
+   process.env.TP_FIXTURE_PREFIX = "terrapod-vcs-deadbeef";
+@@ -14,6 +15,42 @@ test("only an explicitly named fixture is deployable, with one public Worker", (
+     assert.equal(worker.domains, undefined);
+     assert.equal(worker.workersDev, config === control);
+   }
++  process.env.TP_FIXTURE_PREFIX = "terrapod-obs-deadbeef";
++  for (const config of [control, broker, compute]) {
++    const { worker } = config({ mode: "fixture" });
++    assert.ok(worker.name.startsWith(process.env.TP_FIXTURE_PREFIX + "-"));
++    assert.equal(worker.workersDev, config === control);
++    assert.equal(worker.domains, undefined);
++  }
++  assert.equal(control({ mode: "fixture" }).worker.env.VCS_FIXTURE, undefined);
++  assert.throws(() => control({ mode: "production" }));
+   process.env.TP_FIXTURE_PREFIX = "terrapod-poc";
+   assert.throws(() => control({ mode: "fixture" }));
+ });
++
++test("the optional observability listener signer is private and fixture-scoped", () => {
++  const previous = process.env.TP_FIXTURE_LISTENER_CA;
++  const previousPrefix = process.env.TP_FIXTURE_PREFIX;
++  try {
++    process.env.TP_FIXTURE_PREFIX = "terrapod-obs-deadbeef";
++    delete process.env.TP_FIXTURE_LISTENER_CA;
++    assert.equal(control({ mode: "fixture" }).worker.env.LISTENER_CA, undefined);
++
++    process.env.TP_FIXTURE_LISTENER_CA = "true";
++    assert.deepEqual(control({ mode: "fixture" }).worker.env.LISTENER_CA,
++      { type: "worker", worker: "terrapod-obs-deadbeef-listener-ca" });
++    const signer = listenerCa({ mode: "fixture" }).worker;
++    assert.equal(signer.name, "terrapod-obs-deadbeef-listener-ca");
++    assert.equal(signer.workersDev, false);
++    assert.equal(signer.previewUrls, false);
++    assert.equal(signer.domains, undefined);
++
++    process.env.TP_FIXTURE_PREFIX = "terrapod-vcs-deadbeef";
++    assert.equal(control({ mode: "fixture" }).worker.env.LISTENER_CA, undefined);
++  } finally {
++    if (previous === undefined) delete process.env.TP_FIXTURE_LISTENER_CA;
++    else process.env.TP_FIXTURE_LISTENER_CA = previous;
++    if (previousPrefix === undefined) delete process.env.TP_FIXTURE_PREFIX;
++    else process.env.TP_FIXTURE_PREFIX = previousPrefix;
++  }
++});
+diff --git a/cloudflare-poc/test/observability-runtime.test.mjs b/cloudflare-poc/test/observability-runtime.test.mjs
+new file mode 100644
+index 0000000..213be7b
+--- /dev/null
++++ b/cloudflare-poc/test/observability-runtime.test.mjs
+@@ -0,0 +1,44 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { build } from "esbuild";
++
++const bundled = await build({ entryPoints: [new URL("../src/observability.ts", import.meta.url).pathname], bundle: true,
++  platform: "node", format: "esm", write: false });
++const telemetry = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
++const candidate = "ABCDEF01-1234-5678-ABCD-123456789012";
++const internal = (authorization, path = "/internal/transfers/ready") => new Request("https://control" + path, {
++  headers: { authorization, "X-Terrapod-Request-ID": candidate },
++});
++
++test("request IDs are normalized only for authenticated internal gateway requests", () => {
++  assert.equal(telemetry.requestId(internal("Bearer secret"), "secret"), candidate.toLowerCase());
++  for (const request of [internal("Bearer wrong"), internal("Bearer secret", "/api/v1/runs")]) {
++    const id = telemetry.requestId(request, "secret");
++    assert.notEqual(id, candidate.toLowerCase());
++    assert.match(id, /^[0-9a-f-]{36}$/);
++  }
++  assert.equal(telemetry.normalizedRequestId("secret\nvalue"), undefined);
++});
++
++test("span and attempt attributes are allowlisted and tolerate missing tracing", () => {
++  const run = "run-00000000-0000-0000-0000-000000000001";
++  assert.deepEqual(telemetry.attemptFields(run, "plan"), { run_id: run, phase: "plan", attempt_id: run + ":plan" });
++  assert.deepEqual(telemetry.attemptFields("unsafe", "plan"), {});
++  assert.doesNotThrow(() => telemetry.spanAttributes({}, { request_id: candidate }));
++  const fields = {};
++  telemetry.spanAttributes({ tracing: { getActiveSpan: () => ({ setAttribute: (key, value) => fields[key] = value }) } }, { request_id: candidate });
++  assert.equal(fields["terrapod.request_id"], candidate);
++  assert.doesNotThrow(() => telemetry.spanAttributes({ tracing: { getActiveSpan() { throw Error("unavailable"); } } }, {}));
++});
++
++test("telemetry can be disabled per invocation", () => {
++  const original = console.log;
++  const calls = [];
++  console.log = value => calls.push(value);
++  try {
++    telemetry.logEvent("disabled", {}, "true");
++    telemetry.logEvent("enabled", { outcome: "ok" });
++    assert.deepEqual(calls, [{ event: "enabled", outcome: "ok" }]);
++    telemetry.spanAttributes({ tracing: { getActiveSpan() { throw Error("must not be called"); } } }, {}, "true");
++  } finally { console.log = original; }
++});
+diff --git a/cloudflare-poc/test/outbox-queue.test.mjs b/cloudflare-poc/test/outbox-queue.test.mjs
+new file mode 100644
+index 0000000..492a457
+--- /dev/null
++++ b/cloudflare-poc/test/outbox-queue.test.mjs
+@@ -0,0 +1,30 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { build } from "esbuild";
++
++const bundled = await build({
++  entryPoints: [new URL("../src/index.ts", import.meta.url).pathname], bundle: true,
++  platform: "node", format: "esm", write: false,
++  plugins: [{ name: "workers-stub", setup(build) {
++    build.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "workers", namespace: "stub" }));
++    build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export class DurableObject {}\nexport const tracing = {};", loader: "js" }));
++  } }],
++});
++const { default: worker } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
++
++test("a null queue body retries without preventing the next event from being delivered", async () => {
++  const calls = [];
++  const valid = { id: "sv-00000000-0000-0000-0000-000000000001", workspace_id: "ws-1", request_id: 42 };
++  const message = (body, name) => ({ body, attempts: 1, timestamp: new Date(),
++    ack: () => calls.push(name + ":ack"), retry: () => calls.push(name + ":retry") });
++  const env = {
++    TP_TELEMETRY_DISABLED: "true",
++    STATE_EVENTS: { getByName(name) { calls.push("object:" + name); return { async fetch(_url, init) {
++      calls.push("fetch:" + JSON.parse(init.body).id); assert.equal(init.headers, undefined);
++      return new Response(null, { status: 204 });
++    } }; } },
++    DB: { prepare() { return { bind(_timestamp, id) { return { async run() { calls.push("write:" + id); } }; } }; } },
++  };
++  await worker.queue({ messages: [message(null, "bad"), message(valid, "good")] }, env);
++  assert.deepEqual(calls, ["bad:retry", "object:ws-1", "fetch:" + valid.id, "write:" + valid.id, "good:ack"]);
++});
+diff --git a/cloudflare-poc/transfer/configuration.go b/cloudflare-poc/transfer/configuration.go
+index 35350fc..a92ff9d 100644
+--- a/cloudflare-poc/transfer/configuration.go
++++ b/cloudflare-poc/transfer/configuration.go
+@@ -9,6 +9,7 @@ import (
+ 	"net/url"
+ 	"os"
+ 	"strings"
++	"time"
+ )
+ 
+ type configurationUpload struct {
+@@ -101,14 +102,22 @@ func (g *gateway) configuration(w http.ResponseWriter, request *http.Request) {
+ 	put.Header.Set("If-None-Match", "*")
+ 	if upload.Local {
+ 		put.Header.Set("Authorization", "Bearer "+g.token)
++		setGatewayRequestID(put)
+ 	}
++	stageStarted := time.Now()
+ 	response, err := g.client.Do(put)
+ 	if err != nil {
++		logGatewayStep(request.Context(), "gateway.transfer_step", "configuration.stage", upload.TransferID, "", 503, stageStarted)
+ 		http.Error(w, "Staging unavailable", 503)
+ 		return
+ 	}
+ 	response.Body.Close()
+ 	etag := response.Header.Get("ETag")
++	stageStatus := response.StatusCode
++	if stageStatus == 200 && etag == "" {
++		stageStatus = 502
++	}
++	logGatewayStep(request.Context(), "gateway.transfer_step", "configuration.stage", upload.TransferID, "", stageStatus, stageStarted)
+ 	if response.StatusCode != 200 || etag == "" {
+ 		http.Error(w, "Staging unavailable", 503)
+ 		return
+diff --git a/cloudflare-poc/transfer/control_proxy.go b/cloudflare-poc/transfer/control_proxy.go
+index 64a9933..ec26964 100644
+--- a/cloudflare-poc/transfer/control_proxy.go
++++ b/cloudflare-poc/transfer/control_proxy.go
+@@ -29,13 +29,23 @@ func newControlProxy(origin string, local bool) (http.Handler, error) {
+ 		Rewrite: func(r *httputil.ProxyRequest) {
+ 			r.SetURL(target)
+ 			r.Out.Host = target.Host
++			r.Out.Header.Del(requestIDHeader)
+ 			r.Out.Header.Del("Forwarded")
+ 			r.Out.Header.Del("X-Forwarded-For")
+ 			r.Out.Header.Del("X-Forwarded-Host")
+ 			r.Out.Header.Del("X-Forwarded-Proto")
+ 		},
+ 		FlushInterval: -1,
+-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
++		ModifyResponse: func(r *http.Response) error {
++			ctx := r.Request.Context()
++			if id := gatewayRequestID(ctx); id != "" {
++				logGatewayStep(ctx, "gateway.control_step", "control.proxy", "", r.Header.Get(requestIDHeader), r.StatusCode, gatewayRequestContext(ctx).started)
++				r.Header.Del(requestIDHeader)
++			}
++			return nil
++		},
++		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
++			logGatewayStep(r.Context(), "gateway.control_step", "control.proxy", "", "", http.StatusBadGateway, gatewayRequestContext(r.Context()).started)
+ 			http.Error(w, "Control unavailable", http.StatusBadGateway)
+ 		},
+ 	}
+diff --git a/cloudflare-poc/transfer/main.go b/cloudflare-poc/transfer/main.go
+index 87d999c..0b5a6dd 100644
+--- a/cloudflare-poc/transfer/main.go
++++ b/cloudflare-poc/transfer/main.go
+@@ -102,7 +102,9 @@ func main() {
+ 	protocols.SetHTTP2(true)
+ 	protocols.SetUnencryptedHTTP2(true)
+ 	server := &http.Server{
+-		Addr: listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second,
++		Addr: listen, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			mux.ServeHTTP(w, withGatewayRequestID(w, r, false))
++		}), ReadHeaderTimeout: 5 * time.Second,
+ 		ReadTimeout: 8 * time.Minute, WriteTimeout: 9 * time.Minute, IdleTimeout: 30 * time.Second,
+ 		MaxHeaderBytes: 16 * 1024,
+ 		Protocols:      protocols,
+@@ -135,7 +137,7 @@ func (g *gateway) internalOperatorHandler() http.Handler {
+ 			return
+ 		}
+ 		r.Header.Del("X-Terrapod-Internal")
+-		mux.ServeHTTP(w, r)
++		mux.ServeHTTP(w, withGatewayRequestID(w, r, true))
+ 	})
+ }
+ 
+@@ -145,6 +147,7 @@ func (g *gateway) ready(w http.ResponseWriter, r *http.Request) {
+ 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, g.control+"/internal/transfers/ready", nil)
+ 	if err == nil {
+ 		request.Header.Set("Authorization", "Bearer "+g.token)
++		setGatewayRequestID(request)
+ 		response, connectionError := g.client.Do(request)
+ 		if connectionError == nil {
+ 			defer response.Body.Close()
+@@ -218,7 +221,11 @@ func (g *gateway) stage(request *http.Request, path string, transfer upload) int
+ 	return g.call(request.Context(), path+"/commit/"+transfer.TransferID, receipt, nil)
+ }
+ 
+-func (g *gateway) encryptToStaging(ctx context.Context, source io.Reader, contentLength int64, transfer upload) (stateReceipt, int) {
++func (g *gateway) encryptToStaging(ctx context.Context, source io.Reader, contentLength int64, transfer upload) (_ stateReceipt, status int) {
++	started := time.Now()
++	defer func() {
++		logGatewayStep(ctx, "gateway.transfer_step", "state.stage", transfer.TransferID, "", status, started)
++	}()
+ 	key, err := base64.RawURLEncoding.DecodeString(transfer.Key)
+ 	if err != nil || len(key) != 32 || !strings.HasPrefix(transfer.TransferID, "upl-") ||
+ 		!idPattern.MatchString(strings.TrimPrefix(transfer.TransferID, "upl-")) ||
+@@ -264,6 +271,7 @@ func (g *gateway) encryptToStaging(ctx context.Context, source io.Reader, conten
+ 	put.Header.Set("If-None-Match", "*")
+ 	if transfer.Local {
+ 		put.Header.Set("Authorization", "Bearer "+g.token)
++		setGatewayRequestID(put)
+ 	}
+ 	response, err := g.client.Do(put)
+ 	if err != nil {
+@@ -288,7 +296,10 @@ func (g *gateway) allowedObjectURL(location *url.URL, local bool) bool {
+ 	return location.Scheme == "https" && strings.HasSuffix(location.Hostname(), ".r2.cloudflarestorage.com")
+ }
+ 
+-func (g *gateway) call(ctx context.Context, path string, input any, result any) int {
++func (g *gateway) call(ctx context.Context, path string, input any, result any) (status int) {
++	started := time.Now()
++	operation, transferID := gatewayControlFields(path)
++	defer func() { logGatewayStep(ctx, "gateway.control_step", operation, transferID, "", status, started) }()
+ 	body, err := json.Marshal(input)
+ 	if err != nil {
+ 		return 500
+@@ -299,6 +310,7 @@ func (g *gateway) call(ctx context.Context, path string, input any, result any)
+ 	}
+ 	request.Header.Set("Authorization", "Bearer "+g.token)
+ 	request.Header.Set("Content-Type", "application/json")
++	setGatewayRequestID(request)
+ 	response, err := g.client.Do(request)
+ 	if err != nil {
+ 		return 503
+@@ -310,5 +322,15 @@ func (g *gateway) call(ctx context.Context, path string, input any, result any)
+ 			return 502
+ 		}
+ 	}
++	if response.StatusCode == 200 {
++		switch reserved := result.(type) {
++		case *upload:
++			transferID = reserved.TransferID
++		case *configurationUpload:
++			transferID = reserved.TransferID
++		case *upstreamArtifactUpload:
++			transferID = reserved.TransferID
++		}
++	}
+ 	return response.StatusCode
+ }
+diff --git a/cloudflare-poc/transfer/observability.go b/cloudflare-poc/transfer/observability.go
+new file mode 100644
+index 0000000..4b73cc0
+--- /dev/null
++++ b/cloudflare-poc/transfer/observability.go
+@@ -0,0 +1,104 @@
++package main
++
++import (
++	"context"
++	"crypto/rand"
++	"fmt"
++	"log/slog"
++	"net/http"
++	"os"
++	"strings"
++	"time"
++)
++
++const requestIDHeader = "X-Terrapod-Request-ID"
++
++type requestIDKey struct{}
++
++type gatewayRequest struct {
++	id      string
++	started time.Time
++}
++
++var gatewayLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
++
++func gatewayRequestID(ctx context.Context) string {
++	return gatewayRequestContext(ctx).id
++}
++
++func gatewayRequestContext(ctx context.Context) gatewayRequest {
++	request, _ := ctx.Value(requestIDKey{}).(gatewayRequest)
++	return request
++}
++
++func withGatewayRequestID(w http.ResponseWriter, r *http.Request, authenticated bool) *http.Request {
++	id := r.Header.Get(requestIDHeader)
++	if !authenticated || !idPattern.MatchString(id) {
++		var random [16]byte
++		rand.Read(random[:])
++		random[6] = (random[6] & 0x0f) | 0x40
++		random[8] = (random[8] & 0x3f) | 0x80
++		id = fmt.Sprintf("%x-%x-%x-%x-%x", random[:4], random[4:6], random[6:8], random[8:10], random[10:])
++	}
++	w.Header().Set(requestIDHeader, id)
++	return r.WithContext(context.WithValue(r.Context(), requestIDKey{}, gatewayRequest{id: id, started: time.Now()}))
++}
++
++func setGatewayRequestID(request *http.Request) {
++	if id := gatewayRequestID(request.Context()); id != "" {
++		request.Header.Set(requestIDHeader, id)
++	}
++}
++
++// The control URL is generated internally, but its path still contains per-request IDs.
++// Only emit the route group and known operation, with a validated transfer ID if present.
++func gatewayControlFields(path string) (operation, transferID string) {
++	segments := strings.Split(path, "/")
++	if len(segments) < 4 || segments[1] != "internal" {
++		return "control.other", ""
++	}
++	var group string
++	switch segments[2] {
++	case "transfers":
++		group = "state"
++	case "configurations":
++		group = "configuration"
++	case "upstream-artifacts":
++		group = "artifact"
++	case "state-gateway":
++		group = "state_gateway"
++	default:
++		return "control.other", ""
++	}
++	last := segments[len(segments)-1]
++	if idPattern.MatchString(strings.TrimPrefix(last, "upl-")) && strings.HasPrefix(last, "upl-") {
++		transferID = last
++		last = segments[len(segments)-2]
++	}
++	switch last {
++	case "start", "commit", "json-content", "authorize", "source", "unchanged", "reserve", "result":
++		return group + "." + last, transferID
++	default:
++		return group + ".other", transferID
++	}
++}
++
++func logGatewayStep(ctx context.Context, event, operation, transferID, upstreamID string, status int, started time.Time) {
++	requestID := gatewayRequestID(ctx)
++	if requestID == "" || os.Getenv("TP_TELEMETRY_DISABLED") == "true" {
++		return
++	}
++	outcome := "success"
++	if status >= 400 {
++		outcome = "failure"
++	}
++	fields := []any{"event", event, "request_id", requestID, "operation", operation,
++		"outcome", outcome, "status", status, "duration_ms", time.Since(started).Milliseconds()}
++	if strings.HasPrefix(transferID, "upl-") && idPattern.MatchString(strings.TrimPrefix(transferID, "upl-")) {
++		fields = append(fields, "transfer_id", transferID)
++	}
++	if idPattern.MatchString(upstreamID) {
++		fields = append(fields, "upstream_request_id", upstreamID)
++	}
++	gatewayLog.Info("TerraPod gateway", fields...)
++}
+diff --git a/cloudflare-poc/transfer/observability_test.go b/cloudflare-poc/transfer/observability_test.go
+new file mode 100644
+index 0000000..29b5d84
+--- /dev/null
++++ b/cloudflare-poc/transfer/observability_test.go
+@@ -0,0 +1,57 @@
++package main
++
++import (
++	"bytes"
++	"log/slog"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestGatewayCorrelationUsesAuthenticatedHops(t *testing.T) {
++	const supplied = "11111111-1111-4111-8111-111111111111"
++	const transfer = "upl-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
++	const secret = "fixture-secret-which-must-not-be-logged"
++	var logs bytes.Buffer
++	previousLog := gatewayLog
++	gatewayLog = slog.New(slog.NewJSONHandler(&logs, nil))
++	t.Cleanup(func() { gatewayLog = previousLog })
++	var forwarded string
++	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		forwarded = r.Header.Get(requestIDHeader)
++		if r.Header.Get("Authorization") != "Bearer "+secret {
++			t.Error("missing control authorization")
++		}
++		w.WriteHeader(http.StatusConflict)
++	}))
++	defer control.Close()
++	g := &gateway{control: control.URL, token: secret, client: control.Client()}
++	public := httptest.NewRequest("PUT", "/upload?grant="+secret, nil)
++	public.Header.Set(requestIDHeader, supplied)
++	w := httptest.NewRecorder()
++	public = withGatewayRequestID(w, public, false)
++	id := w.Header().Get(requestIDHeader)
++	if !idPattern.MatchString(id) || id == supplied {
++		t.Fatal("public request ID was not freshly generated")
++	}
++	if got := g.call(public.Context(), "/internal/transfers/sv-fixture/commit/"+transfer, map[string]string{"token": secret}, nil); got != 409 || forwarded != id {
++		t.Fatal("control callback lost status or correlation")
++	}
++	for _, value := range []string{id, transfer, "state.commit", "\"status\":409"} {
++		if !strings.Contains(logs.String(), value) {
++			t.Errorf("missing safe field %s", value)
++		}
++	}
++	if strings.Contains(logs.String(), secret) || strings.Contains(logs.String(), "sv-fixture") {
++		t.Fatal("gateway logged private request data")
++	}
++	internal := httptest.NewRequest("GET", "/healthz", nil)
++	internal.Header.Set(requestIDHeader, supplied)
++	internal.Header.Set("X-Terrapod-Internal", secret)
++	w = httptest.NewRecorder()
++	g.internalOperatorHandler().ServeHTTP(w, internal)
++	if w.Code != 204 || w.Header().Get(requestIDHeader) != supplied {
++		t.Fatal("internal gateway did not preserve the trusted request ID")
++	}
++}
+diff --git a/cloudflare-poc/transfer/operator_gateway.go b/cloudflare-poc/transfer/operator_gateway.go
+index 7977efc..26b40da 100644
+--- a/cloudflare-poc/transfer/operator_gateway.go
++++ b/cloudflare-poc/transfer/operator_gateway.go
+@@ -102,6 +102,7 @@ func (g *gateway) receiveOperatorStateFromVersionOrBody(w http.ResponseWriter, r
+ 		}
+ 		request.Header.Set("Authorization", "Bearer "+g.token)
+ 		request.Header.Set("Content-Type", "application/json")
++		setGatewayRequestID(request)
+ 		response, err := g.client.Do(request)
+ 		if err != nil {
+ 			http.Error(w, "Transfer unavailable", 503)
+diff --git a/cloudflare-poc/transfer/upstream_artifacts.go b/cloudflare-poc/transfer/upstream_artifacts.go
+index 3f52976..573e036 100644
+--- a/cloudflare-poc/transfer/upstream_artifacts.go
++++ b/cloudflare-poc/transfer/upstream_artifacts.go
+@@ -9,6 +9,7 @@ import (
+ 	"net/url"
+ 	"os"
+ 	"strings"
++	"time"
+ )
+ 
+ type upstreamArtifactUpload struct {
+@@ -106,14 +107,22 @@ func (g *gateway) upstreamArtifact(w http.ResponseWriter, request *http.Request)
+ 	put.Header.Set("If-None-Match", "*")
+ 	if upload.Local {
+ 		put.Header.Set("Authorization", "Bearer "+g.token)
++		setGatewayRequestID(put)
+ 	}
++	stageStarted := time.Now()
+ 	response, err := g.client.Do(put)
+ 	if err != nil {
++		logGatewayStep(request.Context(), "gateway.transfer_step", "artifact.stage", upload.TransferID, "", 503, stageStarted)
+ 		http.Error(w, "Staging unavailable", 503)
+ 		return
+ 	}
+ 	response.Body.Close()
+ 	etag := response.Header.Get("ETag")
++	stageStatus := response.StatusCode
++	if stageStatus == 200 && etag == "" {
++		stageStatus = 502
++	}
++	logGatewayStep(request.Context(), "gateway.transfer_step", "artifact.stage", upload.TransferID, "", stageStatus, stageStarted)
+ 	if response.StatusCode != 200 || etag == "" {
+ 		http.Error(w, "Staging unavailable", 503)
+ 		return
