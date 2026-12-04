@@ -1,4 +1,4 @@
-import { verifyNpmProvenance, type Provenance } from './provenance';
+import { verifyNpmProvenance, verifyPypiProvenance, parsePypiDistribution, type Provenance } from './provenance';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { HttpError, principal, sealed, upstreamFetch, stageBody, downloadURL, type RegistryEnv } from './core';
@@ -69,6 +69,13 @@ async function artifact(request: Request, env: RegistryEnv, ecosystem: Ecosystem
   const npmMatch = ecosystem === 'npm' ? npmEntries(doc).find(e => e[2] === filename) : undefined;
   const entry = ecosystem === 'pypi' ? pypiEntry(doc, filename) : npmMatch?.[1];
   if (!entry) throw new HttpError(404, 'Package file not found');
+  const coordinates = ecosystem === 'pypi' ? parsePypiDistribution(filename) : null;
+  if (ecosystem === 'pypi' && !coordinates) {
+    // Legacy archives have no supported PEP 740 filename model here. Retain
+    // digest-only admission only when no attestation is advertised.
+    const legacy = /^(.+?)-[0-9][A-Za-z0-9_.+]*(?:-[A-Za-z0-9_.-]+)?\.(?:zip|egg)$/i.exec(filename);
+    if (!legacy || normalise(legacy[1]) !== name || entry.provenance != null) throw new HttpError(502, 'Unsupported PyPI distribution or provenance');
+  } else if (ecosystem === 'pypi' && coordinates!.project !== name) throw new HttpError(502, 'PyPI distribution does not match project');
   const digest = ecosystem === 'pypi' ? { algorithm: 'sha256', value: entry.hashes.sha256.toLowerCase() } : npmDigest(entry);
   if (!digest) throw new HttpError(502, 'Package file has no supported digest');
   if (npmMatch && digest.algorithm === 'sha1' && entry.dist.signatures?.length) {
@@ -83,12 +90,12 @@ async function artifact(request: Request, env: RegistryEnv, ecosystem: Ecosystem
   const stream = upstream.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, controller) { hash.update(chunk); controller.enqueue(chunk); } }));
   await stageBody(stream, env.ARTIFACTS, key, { maxBytes: 512 * 1024 * 1024, contentType: 'application/octet-stream' });
   if (hash.digest('hex') !== digest.value) { await env.ARTIFACTS.delete(key); throw new HttpError(502, 'Package digest mismatch'); }
-  if (npmMatch) {
-    let provenance: Provenance;
-    try { provenance = await verifyNpmProvenance(env, name, npmMatch[0], entry); }
-    catch (error) { await env.ARTIFACTS.delete(key); throw error; }
-    await env.DB.prepare('INSERT INTO package_provenance (object_key, ecosystem, name, version, status, predicate, mechanism, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(key, 'npm', name, npmMatch[0], provenance.status, provenance.predicate ?? null, provenance.mechanism ?? null, new Date().toISOString()).run();
-  }
+  const provenanceVersion = npmMatch?.[0] ?? coordinates?.version ?? '';
+  let provenance: Provenance;
+  try {
+    provenance = npmMatch ? await verifyNpmProvenance(env, name, provenanceVersion, entry) : coordinates ? await verifyPypiProvenance(env, coordinates, digest.value, entry.provenance) : { status: 'absent' };
+  } catch (error) { await env.ARTIFACTS.delete(key); throw error; }
+  await env.DB.prepare('INSERT INTO package_provenance (object_key, ecosystem, name, version, status, predicate, mechanism, checked_at, identity, issuer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(key, ecosystem, name, provenanceVersion, provenance.status, provenance.predicate ?? null, provenance.mechanism ?? null, new Date().toISOString(), provenance.identity ?? null, provenance.issuer ?? null).run();
   try {
     await env.DB.prepare('INSERT INTO package_files (ecosystem, name, filename, object_key, digest) VALUES (?, ?, ?, ?, ?) ON CONFLICT(ecosystem, name, filename) DO UPDATE SET object_key = excluded.object_key, digest = excluded.digest').bind(ecosystem, name, filename, key, `${digest.algorithm}:${digest.value}`).run();
   } catch (e) { throw e; } // D1 may have committed; retain the private object.
@@ -128,7 +135,7 @@ export async function packageRoutes(request: Request, env: RegistryEnv): Promise
   const base = `${url.origin}${url.pathname.replace(/\/$/, '')}`;
   if (ecosystem === 'pypi') {
     const entries = doc.files.filter((f: any) => f && validPart.test(f.filename || '') && pypiEntry(doc, f.filename) && (!sealed(env) || available.has(f.filename))).map((f: Document) => {
-      const { 'core-metadata': _, 'dist-info-metadata': __, ...safe } = f;
+      const { 'core-metadata': _, 'dist-info-metadata': __, provenance: ___, ...safe } = f;
       return { ...safe, url: `${base}/${encodeURIComponent(f.filename)}` };
     });
     if (sealed(env) && !entries.length) throw new HttpError(404, 'Package is not cached and the registry is sealed');
