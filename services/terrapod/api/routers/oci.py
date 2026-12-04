@@ -37,7 +37,6 @@ from terrapod.api.dependencies import AuthenticatedUser, get_db
 from terrapod.auth import capabilities as cap
 from terrapod.auth.capabilities import has_capability
 from terrapod.config import settings
-from terrapod.db.models import OCIRepository
 from terrapod.logging_config import get_logger
 from terrapod.services.oci import pullthrough_service, registry_service, upload_service
 from terrapod.services.oci.auth import BASIC_CHALLENGE, authenticate_oci
@@ -131,12 +130,9 @@ async def _authorised_repository(
         elif create:
             # The push path: docker push never asks for a repository to be
             # created first, so the first push makes one, owned by the pusher.
-            # Freshly created and owned by this user, so the capability check
-            # below will pass — but it is left to run rather than
-            # short-circuited, so there is exactly one place deciding access.
-            repository = OCIRepository(name=name, owner_email=user.email or None, labels={})
-            db.add(repository)
-            await db.flush()
+            # A concurrent push may have created it first. Always check the
+            # persisted owner and labels before granting access.
+            repository = await registry_service.ensure_push_repository(db, name, user.email or None)
         else:
             raise OCIError(NAME_UNKNOWN, detail={"name": name})
 

@@ -205,7 +205,12 @@ class TestOpaqueColumnTypes:
         'no coercion needed', never to an exception."""
         from sqlalchemy.types import TypeEngine
 
-        assert replication._column_python_type(TypeEngine()) is None
+        class OpaqueType(TypeEngine):
+            @property
+            def python_type(self):
+                raise NotImplementedError
+
+        assert replication._column_python_type(OpaqueType()) is None
 
     def test_coercion_still_revives_uuids_and_timestamps(self):
         """The tolerance must not have quietly disabled the coercion the path
