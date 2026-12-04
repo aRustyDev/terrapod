@@ -52,12 +52,15 @@ cf d1 raw "$TERRAPOD_CONTROL_DATABASE_ID" --sql "$(cat cloudflare-observability/
 | [Run queue](sql/run-queue.sql) | Current plan and apply backlog. The apply timestamp is the transition to apply_queued. |
 | [Stale leases](sql/stale-leases.sql) | In-flight plan or apply leases already due at D1’s clock. Reconciled terminal runs leave this result. |
 | [Private prelaunch](sql/private-prelaunch.sql) | Private claims without a recorded Job launch. Compare each age with the Job launch budget. |
+| [Pool readiness](sql/pool-readiness.sql) | Named private pools, including empty pools, with recent heartbeats from listeners with valid identities and reported free slots. |
 | [Listener health](sql/listener-health.sql) | Listener heartbeat, identity expiry and last reported capacity per pool. |
 | [Run history](sql/run-history.sql) | Recent run status and durable plan/apply claim times. |
 | [Diverged workspaces](sql/diverged-workspaces.sql) | Active divergence fences and the most recent diverged run in each workspace, if one exists. |
 | [Recovery audit](sql/recovery-audit.sql) | Recovery receipts, committed version and transfer, and whether the version is still current. |
 | [State activity](sql/state-activity.sql) | Recent state, lock, unlock and restore audit records. |
 | [Expired transfers](sql/expired-transfers.sql) | Expired unresolved reservations still awaiting an initial cleanup pass. Use gateway and Worker events for rejected requests and stage failures. |
+
+Pool readiness uses a 180-second window matching three default upstream heartbeat intervals. Use three times the installed listener interval if it is customized. The query returns up to 100 pools with the fewest slots first. Available slots come from listener reports. Workspace assignment, job admission, and live Kubernetes capacity require their own checks.
 
 D1 durably records state commits and recovery even when telemetry is disabled or expired. A terminal run row establishes the result. A terminal status alone does not establish whether expiry or another failure caused it.
 

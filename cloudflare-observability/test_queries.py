@@ -87,6 +87,29 @@ class OperatorQueriesTest(unittest.TestCase):
         self.db.execute("UPDATE managed_runs SET job_name = 'job-fixture' WHERE id = 'run-live'")
         self.assertEqual(self.query("private-prelaunch"), [])
 
+    def test_pool_readiness(self):
+        self.db.executescript("""
+            INSERT INTO listener_pools (id, name, namespace, created_at)
+            VALUES ('pool-empty', 'empty', 'example', unixepoch());
+            INSERT INTO private_listeners
+              (id, namespace, fingerprint, public_key, expires_at, heartbeat_at, capacity, active_runs, revoked)
+            VALUES
+              ('listener-expired', 'example', 'expired', 'unused', unixepoch()-1, unixepoch()-1, 10, 0, 0),
+              ('listener-stale', 'example', 'stale', 'unused', unixepoch()+600, unixepoch()-181, 10, 0, 0),
+              ('listener-revoked', 'example', 'revoked', 'unused', unixepoch()+600, unixepoch()-1, 10, 0, 1),
+              ('listener-full', 'example', 'full', 'unused', unixepoch()+600, unixepoch()-1, 1, 2, 0),
+              ('listener-rotated', 'example', 'rotated', 'unused', unixepoch()-1, unixepoch()-1, 2, 0, 0);
+            INSERT INTO listener_names (name, pool_id, listener_id)
+            SELECT id, 'pool-fixture', id FROM private_listeners WHERE id != 'listener-fixture';
+            INSERT INTO listener_certificates (fingerprint, listener_id, public_key, expires_at)
+            VALUES ('replacement', 'listener-rotated', 'unused', unixepoch()+600);
+        """)
+        empty, ready = self.query("pool-readiness")
+        self.assertEqual((empty["pool_id"], empty["fresh_listeners"], empty["reported_available_slots"]),
+                         ("pool-empty", 0, 0))
+        self.assertEqual((ready["pool_id"], ready["fresh_listeners"], ready["reported_available_slots"]),
+                         ("pool-fixture", 3, 5))
+
     def test_state(self):
         diverged, = self.query("diverged-workspaces")
         self.assertEqual(diverged["latest_diverged_run_id"], "run-diverged")

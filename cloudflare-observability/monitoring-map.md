@@ -17,7 +17,7 @@ This map follows the repository’s [monitoring families](../docs/monitoring.md)
 | Runs | Run state transitions | D1 run_status_events records supported successful milestones. D1 run-history also shows the current terminal status. Full failed/cancelled transition counts are uncovered. |
 | Scheduler & Listeners | Scheduler task executions | Worker scheduled invocation times and outcomes. Separate maintenance and idle periods from anomalous missing ticks. |
 | Scheduler & Listeners | Reconciler executions (5m) | Complete scheduled Worker invocations and D1 stale-leases. A successful tick is evidence of execution. Inspect persistent overdue leases for incomplete reconciliation. |
-| Scheduler & Listeners | Listener heartbeats & launch failures | D1 listener-health and private-prelaunch. Correlate the listener and Kubernetes Job by run phase. |
+| Scheduler & Listeners | Listener heartbeats & launch failures | D1 pool-readiness, listener-health and private-prelaunch. Correlate the listener and Kubernetes Job by run phase. |
 | VCS, Caches & Infrastructure | VCS poll duration (p95) & detections | Uncovered. The pinned VCS poller series has no PoC equivalent. |
 | VCS, Caches & Infrastructure | Cache hit ratio (1h) | Uncovered. Workspace cache behavior is distinct from the upstream binary/provider cache hit ratio. |
 | VCS, Caches & Infrastructure | Infrastructure errors | D1 and R2 binding spans plus Worker response outcomes. Queue operations have native metrics. Redis is absent from this PoC. |

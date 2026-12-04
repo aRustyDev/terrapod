@@ -25,7 +25,7 @@ Start with the exact control, compute, Queue and control D1 identifiers for the 
 ## Stale runs and private listeners
 
 1. Inspect [stale leases](sql/stale-leases.sql), [run history](sql/run-history.sql), and Worker scheduled invocation outcomes. The stale lease query shows only still-active rows whose deadlines passed. A missing row after a scheduler tick can mean it already reconciled.
-2. For a private claim inspect [listener health](sql/listener-health.sql) and [private prelaunch](sql/private-prelaunch.sql). Verify the exact Kubernetes Job and its lifecycle against run_id and phase. Keep listener heartbeat age, credential expiry, and last reported capacity distinct.
+2. For a private pool check [pool readiness](sql/pool-readiness.sql) for reported free slots, then inspect [listener health](sql/listener-health.sql) and [private prelaunch](sql/private-prelaunch.sql). Verify the exact Kubernetes Job and its lifecycle against run_id and phase. Keep listener heartbeat age, credential expiry, and last reported capacity distinct.
 3. A plan failure and an apply divergence require different operator actions. For any apply interruption check the actual state version before retrying provider work. Cancellation or Job exit alone cannot establish that the state write failed.
 4. Compare the observed result with the durable run history. Use the divergence procedure when the workspace requires recovery.
 
