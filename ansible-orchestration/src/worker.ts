@@ -4,12 +4,13 @@ import { handleManual, prepareJob } from "./manual";
 import { advanceWorkflow, handleWorkflow, prepareWorkflow } from "./workflows";
 import { handleSchedules, reconcileSchedules } from "./schedules";
 import { handleLifecycle, reconcileAttempts, stopEvent } from "./lifecycle";
+import { nativePublicRoute, nativeResolver, nativeRunnerRoute, type NativeEnv } from "./native-artifacts";
 import { handleRunner } from "./runner";
 import { advanceJob, Controller, type ControllerAdapters } from "./store";
 
 export { reconcileSchedules };
 
-interface Env {
+interface Env extends NativeEnv {
   DB: D1Database;
   ARTIFACTS: R2Bucket;
   FIXTURE_CREDENTIALS?: string;
@@ -52,7 +53,7 @@ export async function expireApprovals(ctx: Context) {
 }
 
 export function controller(env: Env, actor: string, now: number | (() => number) = Date.now) {
-  return new Controller(env.DB, actor, now, adapters);
+  return new Controller(env.DB, actor, now, { ...adapters, resolve: nativeResolver(env) });
 }
 
 export default {
@@ -70,12 +71,14 @@ export default {
         const actor = await fixtureUser(request, parseFixture(env.FIXTURE_CREDENTIALS));
         const control = controller(env, actor);
         const path = pathname.slice(api.length).split("/");
-        const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path) ?? await handleSchedules(control, request, path) ?? await handleLifecycle(control, request, path);
+        const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path) ?? await handleSchedules(control, request, path) ?? await handleLifecycle(control, request, path) ?? await nativePublicRoute(control, env, request, path);
         if (result) return result;
       }
       if (pathname.startsWith(internal)) {
         const runner = await fixtureRunner(request, parseFixture(env.FIXTURE_CREDENTIALS));
-        const result = await handleRunner(controller(env, "runner:" + runner.id), runner, request, pathname.slice(internal.length).split("/"), stopEvent);
+        const control = controller(env, "runner:" + runner.id);
+        const path = pathname.slice(internal.length).split("/");
+        const result = await nativeRunnerRoute(control, env, runner, request, path) ?? await handleRunner(control, runner, request, path, stopEvent);
         if (result) return result;
       }
       throw new HttpError(404, "Route not found");

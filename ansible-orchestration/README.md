@@ -15,3 +15,13 @@ Run `npm ci`, `npm run typecheck`, `npm test`, and `npm run build` with Node 26.
 5. Delete the fixture Worker first, then its empty artifact bucket and its D1 database by UUID. Confirm absence and remove the fixture-only secrets.
 
 The fixture keeps a bounded launch snapshot and inline per-host results in D1. Use small synthetic host sets. Production result storage and scheduler fairness are tracked separately. See [integration details](INTEGRATION.md) for real runner, credential, artifact, and WebUI wiring.
+
+## Native Container qualification
+
+Container mode uses the Linux executor from TerraPod's execution branch at `e883d5c692c43d6ad695e28328f8b6898a890047`. Export that commit's `cloudflare-poc/runner/ansible` directory with `git archive` into an isolated Docker context and build its Dockerfile for `linux/amd64`. Build `native/Dockerfile` with that local image as `NATIVE_BASE`. Push the derived image under a new Cloudflare registry name and record the returned manifest digest.
+
+Use a fresh `terrapod-ansible-container-<12 lowercase hex>` name for `TP_ANSIBLE_FIXTURE` and its D1 database. Apply migrations and fixture grants as above. Generate the protected file with `node test/prepare-native-fixture.mjs <new-secret-file>`. Set `TP_ANSIBLE_NATIVE_IMAGE` to the full registry reference with the verified digest and `TP_ANSIBLE_NATIVE_ORIGIN` to the matching Worker origin. Deploy with `cf deploy --mode container --secrets-file <new-secret-file>`. Run `node test/native-container.mjs <origin> <new-secret-file> <image-reference>`.
+
+After approval, the operator dispatches the isolated one-shot Container. The supervisor adapts the native runner's claim, heartbeat, and completion operations to the orchestration API. Artifact reads require workspace access and return bytes from private R2 with the recorded digest. The playbook uses an in-Container Linux target and verifies a write by reading the file it created. The fixture accepts one Container job per launch and uses synthetic identity and source inputs with an empty credential set. Production credential delivery, external target networking, and WebUI wiring have their own integration requirements.
+
+After the smoke test, delete the session-owned Worker and Container application, remove the fixture image tag, empty and delete the exact private bucket, delete the fixture database, and remove the generated secrets file. Verify the resource lookups.

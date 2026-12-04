@@ -38,9 +38,10 @@ function attemptView(launch: Launch, node: Node, includeJob: boolean) {
 export async function handleRunner(ctx: Controller, runner: Runner, request: Request, path: string[], lifecycle?: RunnerLifecycle): Promise<Response | undefined> {
   if (path[0] === 'claims' && path.length === 1 && request.method === 'POST') {
     const data = await attributes(request), key = identifier(data['claim-id'], 'claim-id');
+    const launchId = data["launch-id"] === undefined ? null : identifier(data["launch-id"], "launch-id");
     let prior = await claimByKey(ctx, runner, key);
     if (!prior) {
-      const candidates = await ctx.db.prepare("SELECT l.id AS launch_id, json_extract(n.value, '$.id') AS node FROM ansible_launches l, json_each(l.state, '$.nodes') n WHERE l.workspace=? AND l.status IN ('queued','running','awaiting-approval') AND json_extract(n.value, '$.status')='queued' AND json_extract(n.value, '$.kind')='job' AND json_extract(n.value, '$.job.pool')=? ORDER BY l.created_at, l.id LIMIT 50").bind(runner.workspace, runner.pool).all<{launch_id:string;node:string}>();
+      const candidates = await ctx.db.prepare("SELECT l.id AS launch_id, json_extract(n.value, '$.id') AS node FROM ansible_launches l, json_each(l.state, '$.nodes') n WHERE l.workspace=? AND (? IS NULL OR l.id=?) AND l.status IN ('queued','running','awaiting-approval') AND json_extract(n.value, '$.status')='queued' AND json_extract(n.value, '$.kind')='job' AND json_extract(n.value, '$.job.pool')=? ORDER BY l.created_at, l.id LIMIT 50").bind(runner.workspace, launchId, launchId, runner.pool).all<{launch_id:string;node:string}>();
       for (const candidate of candidates.results) {
         const attempt = crypto.randomUUID();
         try {
@@ -60,6 +61,7 @@ export async function handleRunner(ctx: Controller, runner: Runner, request: Req
     }
     if (!prior) prior = await claimByKey(ctx, runner, key);
     if (!prior) return new Response(null, { status: 204 });
+    if (launchId !== null && prior.launch_id !== launchId) throw new HttpError(409, "Claim key was used for a different launch");
     const launch = await ctx.getLaunch(prior.launch_id), node = scoped(launch, prior, runner);
     return json({ data: attemptView(launch, node, node.status === 'running' && node.attempt!.expiresAt > ctx.now) });
   }
@@ -98,4 +100,10 @@ export async function handleRunner(ctx: Controller, runner: Runner, request: Req
     return true;
   });
   return json({ data: attemptView(launch, scoped(launch, claim, runner), false) });
+}
+
+export async function runnerAttempt(ctx: Controller, runner: Runner, id: string) {
+  const claim = await claimByAttempt(ctx, runner, id);
+  const launch = await ctx.getLaunch(claim.launch_id);
+  return { launch, node: scoped(launch, claim, runner) };
 }
