@@ -1,3 +1,6 @@
+import { driftAttributes, setDriftSettings } from "./drift";
+import { handleVcsConnections } from "./vcs-connections";
+import { prepareVcsBinding, specifiesVcs, vcsBindingResource, vcsEnabled, vcsRefs, vcsWebhook, type VcsEnv } from "./vcs";
 import { createHmac } from "node:crypto";
 import { AwsClient } from "aws4fetch";
 import { encryptedSize, plaintext } from "./envelope";
@@ -25,7 +28,7 @@ export interface StateEvent {
   serial: number;
 }
 
-export interface ControlEnv {
+export interface ControlEnv extends VcsEnv {
   MAINTENANCE_MODE?: string;
   COMPUTE?: Fetcher;
   OPERATOR_GATEWAY?: Fetcher;
@@ -620,6 +623,32 @@ async function lock(request: Request, env: ControlEnv, ws: Workspace, who: Actor
   return json({ data: workspaceResource(result, who, request) });
 }
 
+async function workspaceWithVcs(env: ControlEnv, ws: Workspace, who: Actor, request: Request) {
+  const result = workspaceResource(ws, who, request);
+  if (!vcsEnabled(env)) return result;
+  const extra = await vcsBindingResource(env, ws.id);
+  Object.assign(result.attributes, extra.attributes, await driftAttributes(env, ws.id));
+  Object.assign(result.relationships, extra.relationship ? {"vcs-connection": extra.relationship} : {});
+  return result;
+}
+
+function driftInput(attrs: Record<string, unknown>) {
+  const enabled = attrs["drift-detection-enabled"];
+  const interval = attrs["drift-detection-interval-seconds"];
+  if (enabled !== undefined && typeof enabled !== "boolean") throw new HttpError(422, "Invalid drift setting");
+  if (interval !== undefined && (typeof interval !== "number" || !Number.isSafeInteger(interval) || interval<300 || interval>31536000)) {
+    throw new HttpError(422, "Invalid drift interval");
+  }
+  return { enabled, interval };
+}
+
+async function saveDrift(env: ControlEnv, id: string, input: ReturnType<typeof driftInput>, linked: boolean) {
+  if (!vcsEnabled(env) || (input.enabled === undefined && input.interval === undefined && !linked)) return;
+  const current = await driftAttributes(env,id);
+  const enabled = input.enabled ?? (linked || current["drift-detection-enabled"] === true);
+  await setDriftSettings(env,id,enabled,input.interval ?? Number(current["drift-detection-interval-seconds"]));
+}
+
 function workingDirectory(value: unknown): string {
   if (typeof value !== "string" || value.length > 1024 || value.includes("..") || /[\\\x00-\x1f\x7f]/.test(value)) {
     throw new HttpError(422, "Invalid working directory");
@@ -634,20 +663,26 @@ function executionMode(value: unknown): "local" | "remote" {
 
 async function createWorkspace(request: Request, env: ControlEnv, who: Actor): Promise<Response> {
   admin(who);
-  const attrs = record(record((await body(request)).data).attributes);
+  const data = record((await body(request)).data);
+  const attrs = record(data.attributes);
   const name = string(attrs.name, workspaceName, "workspace name");
   const mode = executionMode(attrs["execution-mode"] ?? "remote");
   const directory = workingDirectory(attrs["working-directory"] ?? "");
   const pools = workspacePoolInput(attrs);
   const workspaceID = id("ws");
-  const nonce = pools === undefined ? null : crypto.randomUUID();
+  const nonce = crypto.randomUUID();
+  const drift = driftInput(attrs);
+  const vcs = await prepareVcsBinding(env, workspaceID, data, mode, false, nonce);
   const insert = env.DB.prepare(
     "INSERT INTO workspaces (id, name, execution_mode, working_directory, pool_update_nonce, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING RETURNING *",
   ).bind(workspaceID, name, mode, directory, nonce, now());
-  const ws = pools === undefined ? await insert.first<Workspace>() : await updateWorkspacePools(env, insert, workspaceID, nonce!, pools);
+  const ws = pools === undefined
+    ? vcs ? (await env.DB.batch<Workspace>([insert,vcs]))[0].results[0] : await insert.first<Workspace>()
+    : await updateWorkspacePools(env, insert, workspaceID, nonce, pools, vcs);
   if (!ws) throw new HttpError(422, "Workspace name already exists");
   ws.pool_ids_json = JSON.stringify(pools ?? []);
-  return json({ data: workspaceResource(ws, who, request) }, 201);
+  await saveDrift(env, ws.id, drift, Boolean((await vcsBindingResource(env, ws.id)).relationship));
+  return json({ data: await workspaceWithVcs(env, ws, who, request) }, 201);
 }
 
 async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, path: string[]): Promise<Response> {
@@ -659,20 +694,30 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
   }
   if (path.length === 2 && request.method === "GET") {
     requireCapability(who, ws.id, "workspace:read");
-    const resource = workspaceResource(ws, who, request);
+    const resource = await workspaceWithVcs(env, ws, who, request);
     const pools = await workspacePools(env, ws.id);
     Object.assign(resource.attributes, { "agent-pool-id": pools[0] ?? null, "agent-pool-ids": pools });
     return json({ data: resource });
   }
+  if (path.length === 3 && path[2] === "vcs-refs" && request.method === "GET") {
+    requireCapability(who, ws.id, "workspace:read");
+    return vcsRefs(env, ws.id);
+  }
   if (path.length === 2 && request.method === "PATCH") {
     if (who.grants) requireCapability(who, ws.id, "workspace:write");
     else admin(who);
-    const attrs = record(record((await body(request)).data).attributes);
+    const data = record((await body(request)).data);
+    const attrs = record(data.attributes);
     const name = attrs.name === undefined ? null : string(attrs.name, workspaceName, "workspace name");
     const mode = attrs["execution-mode"] === undefined ? null : executionMode(attrs["execution-mode"]);
     const directory = attrs["working-directory"] === undefined ? null : workingDirectory(attrs["working-directory"]);
     const pools = workspacePoolInput(attrs);
-    const nonce = pools === undefined ? null : crypto.randomUUID();
+    const nonce = crypto.randomUUID();
+    const drift = driftInput(attrs);
+    if (vcsEnabled(env) && specifiesVcs(data)) admin(who);
+    const wasLinked = Boolean((await vcsBindingResource(env, ws.id)).relationship);
+    const vcs = await prepareVcsBinding(env, ws.id, data, mode ?? ws.execution_mode,
+      directory !== null && directory !== ws.working_directory, nonce);
     const update = env.DB.prepare(
       "UPDATE workspaces SET name = COALESCE(?, name), execution_mode = COALESCE(?, execution_mode), working_directory = COALESCE(?, working_directory), pool_update_nonce = COALESCE(?, pool_update_nonce) WHERE id = ?" +
       " AND (? IS NULL OR ? = execution_mode OR (lock_owner IS NULL AND state_diverged = 0))" +
@@ -681,14 +726,18 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
         " WHERE g.principal_id = ? AND g.workspace_id = workspaces.id AND g.capability = 'workspace:write' AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch())" : "") +
       " RETURNING *",
     ).bind(name, mode, directory, nonce, ws.id, mode, mode, name, name, ws.id, ...(who.grants ? [who.id, who.identityTokenHash] : []));
-    const after = pools === undefined ? await update.first<Workspace>() : await updateWorkspacePools(env, update, ws.id, nonce!, pools);
+    const after = pools === undefined
+      ? vcs ? (await env.DB.batch<Workspace>([update,vcs]))[0].results[0] : await update.first<Workspace>()
+      : await updateWorkspacePools(env, update, ws.id, nonce, pools, vcs);
     if (!after) {
       const duplicate = await env.DB.prepare("SELECT id FROM workspaces WHERE name = ? AND id <> ?")
         .bind(name, ws.id).first();
       if (duplicate) throw new HttpError(422, "Workspace name already exists");
       throw new HttpError(409, "Workspace is locked or requires state recovery");
     }
-    const resource = workspaceResource(after, who, request);
+    const newLink = Boolean(vcs && !wasLinked && (await vcsBindingResource(env, ws.id)).relationship);
+    await saveDrift(env, ws.id, drift, newLink);
+    const resource = await workspaceWithVcs(env, after, who, request);
     const assigned = await workspacePools(env, ws.id);
     Object.assign(resource.attributes, { "agent-pool-id": assigned[0] ?? null, "agent-pool-ids": assigned });
     return json({ data: resource });
@@ -992,7 +1041,18 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
       (url.searchParams.has("token") || path[1].includes("~"))) {
     return tfeLogRoute(request, env, pathname);
   }
+  const webhook = /^\/api\/(?:v1|terrapod\/v1)\/vcs-events\/(github|gitlab)$/.exec(pathname);
+  if (webhook) return vcsWebhook(request, env, webhook[1] === "github" ? "github" : "gitlab");
   const who = await actor(request, env);
+  const connection = /^\/api\/(?:v1|terrapod\/v1)\/vcs-connections(?:\/(vcs-[a-f0-9-]{36}))?$/.exec(pathname);
+  if (connection && vcsEnabled(env)) {
+    admin(who);
+    return handleVcsConnections(request, env.DB, env.VCS_FIXTURE_KEY!, connection[1]);
+  }
+  if (/^\/api\/(?:v1|terrapod\/v1)\/vcs-poll$/.test(pathname) && request.method === "POST" && vcsEnabled(env)) {
+    admin(who);
+    return Response.json({message:"poll requested"});
+  }
   if (/^\/api\/(?:v1|terrapod\/v1)\/state-versions\/sv-[a-f0-9-]{36}\/actions\/rollback$/.test(pathname) && request.method === "POST") {
     if (env.OPERATOR_STATE_GATEWAY_ENABLED !== "true" || !env.TRANSFER_URL || !env.PUBLIC_URL) throw new HttpError(503, "State gateway unavailable");
     const sv = await version(env, path[1]);
@@ -1217,7 +1277,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
       ({ count, rows } = await env.WORKSPACE_LISTS.getByName("workspaces").list({ name, scope, size, offset }));
     }
     return json({
-      data: rows.map(ws => workspaceResource(ws, who, request)),
+      data: await Promise.all(rows.map(ws => workspaceWithVcs(env, ws, who, request))),
       meta: { pagination: {
         "current-page": page, "page-size": size ?? (count || 1), "total-count": count,
         "total-pages": size ? Math.ceil(count / size) : 1,
@@ -1227,7 +1287,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
   if (path.length === 4 && path.slice(0, 3).join("/") === "organizations/default/workspaces" && request.method === "GET") {
     const ws = await workspace(env, who, path[3], "name");
     requireCapability(who, ws.id, "workspace:read");
-    return json({ data: workspaceResource(ws, who, request) });
+    return json({ data: await workspaceWithVcs(env, ws, who, request) });
   }
   if (path[0] === "workspaces" && path[1]) return workspaceRoutes(request, env, who, path);
   if (path[0] === "state-versions" && path.length === 2 && request.method === "GET") {
