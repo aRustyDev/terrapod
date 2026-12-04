@@ -1,3 +1,4 @@
+import { resolveVcsConfiguration, runVcsMetadata } from "./vcs";
 import { createHmac } from "node:crypto";
 import { plaintext } from "./envelope";
 import { body, equalSecret, HttpError, json, now, record, string } from "./http";
@@ -37,7 +38,7 @@ function phaseStatus(run: Run, phase: "plan" | "apply"): string {
   return run.status === "state_diverged" ? "errored" : "unreachable";
 }
 
-async function runDocument(run: TfeRun, authorize: RunAuthorization) {
+async function runDocument(env: ControlEnv, run: TfeRun, authorize: RunAuthorization) {
   const id = run.id.slice(4);
   const planned = run.status === "planned" && run.plan_digest !== null && run.plan_only !== 1 && run.has_changes !== 0;
   const cancellable = ["queued", "planning", "planned", "apply_queued", "applying"].includes(run.status);
@@ -52,6 +53,7 @@ async function runDocument(run: TfeRun, authorize: RunAuthorization) {
     permitted("apply"), permitted("cancel"), permitted("discard"),
   ]);
   return { data: { id: run.id, type: "runs", attributes: {
+    ...await runVcsMetadata(env,run),
     status: runStatus(run), "created-at": new Date(run.created_at * 1000).toISOString(),
     "updated-at": new Date(run.updated_at * 1000).toISOString(),
     "plan-only": run.plan_only === 1,
@@ -62,6 +64,7 @@ async function runDocument(run: TfeRun, authorize: RunAuthorization) {
       "can-discard": planned && canDiscard },
   }, relationships: {
     workspace: { data: { id: run.workspace_id, type: "workspaces" } },
+    "configuration-version": { data: run.configuration_version_id ? {id:run.configuration_version_id,type:"configuration-versions"} : null },
     plan: { data: { id: "plan-" + id, type: "plans" } },
     apply: { data: { id: "apply-" + id, type: "applies" } },
   } } };
@@ -88,7 +91,7 @@ export async function listWorkspaceRuns(request: Request, env: ControlEnv, works
     env.DB.prepare("SELECT * FROM managed_runs WHERE workspace_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?").bind(workspaceID,size,offset),
   ]);
   const total = (counts.results[0] as {total:number}).total;
-  const data = await Promise.all((selected.results as unknown as TfeRun[]).map(async run => (await runDocument(run, authorize)).data));
+  const data = await Promise.all((selected.results as unknown as TfeRun[]).map(async run => (await runDocument(env, run, authorize)).data));
   return json({data,meta:{pagination:{"current-page":page,"page-size":size,"total-count":total,"total-pages":Math.ceil(total/size)}}});
 }
 
@@ -225,14 +228,19 @@ export async function tfeRunRoutes(request: Request, env: ControlEnv, path: stri
     const workspaceID = string(workspace.id, /^ws-[a-f0-9-]{36}$/, "workspace id");
     if (workspace.type !== "workspaces") throw new HttpError(422, "Invalid workspace relationship");
     await authorize(workspaceID, "plan");
-    const created = await admitConfiguredRun(request, env, workspaceID, actor, tokenHash);
+    const attrs = record(data.attributes ?? {});
+    const ref = attrs["vcs-ref"] === undefined ? "" : string(attrs["vcs-ref"], /^[a-zA-Z0-9_.@/+%=-]{1,255}$/, "VCS ref");
+    if (ref && relationships["configuration-version"]) throw new HttpError(422,"Specify either a VCS ref or a configuration version");
+    const resolved = !relationships["configuration-version"] ? await resolveVcsConfiguration(env,workspaceID,ref) : null;
+    if (ref && !resolved) throw new HttpError(422,"VCS ref requires a linked workspace");
+    const created = await admitConfiguredRun(request, env, workspaceID, actor, tokenHash, resolved?.id);
     const result = await created.json<{ data: { id: string } }>();
-    return json(await runDocument(await runByID(env, result.data.id), authorize), 201);
+    return json(await runDocument(env, await runByID(env, result.data.id), authorize), 201);
   }
   if (parts.length === 2 && parts[0] === "runs" && runID.test(parts[1]) && request.method === "GET") {
     const run = await runByID(env, parts[1]);
     await authorize(run.workspace_id, "read");
-    return json(await runDocument(run, authorize));
+    return json(await runDocument(env, run, authorize));
   }
   if (parts.length === 2 && ["plans", "applies"].includes(parts[0]) && request.method === "GET") {
     const match = phaseID.exec(parts[1]);
@@ -274,13 +282,13 @@ export async function tfeRunRoutes(request: Request, env: ControlEnv, path: stri
         " AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch())) RETURNING id")
         .bind(now(), run.id, actor, actor, tokenHash ?? null).first();
       if (!discarded) throw new HttpError(409, "Run cannot be discarded");
-      return json(await runDocument(await runByID(env, run.id), authorize));
+      return json(await runDocument(env, await runByID(env, run.id), authorize));
     }
     if (action === "apply" && !run.plan_digest) throw new HttpError(409, "Reviewed plan is unavailable");
     const native = new Request(request.url, { method: "POST", headers: { "content-type": "application/json" },
       body: action === "apply" ? JSON.stringify({ "plan-digest": run.plan_digest }) : undefined });
     await changeRun(native, env, run, action, actor, tokenHash);
-    return json(await runDocument(await runByID(env, run.id), authorize));
+    return json(await runDocument(env, await runByID(env, run.id), authorize));
   }
   throw new HttpError(404, "Not found");
 }
