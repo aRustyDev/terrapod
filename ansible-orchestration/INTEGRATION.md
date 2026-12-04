@@ -2,6 +2,10 @@
 
 The pinned beta.7 workspace page already has Ansible settings (`web/src/app/workspaces/[id]/page.tsx`). Add template, workflow, schedule and launch views there, preserving the existing workspace configuration and inventory flows. Use `web/src/lib/api.ts` `apiFetch` and the existing authenticated BFF; route `/api/v1/ansible/*` to the controller and propagate the authenticated actor. Do not trust browser-supplied actor, workspace grants or runner identity. The isolated Worker resolves synthetic resources through its fixture adapter. Wire the production resolver during integration.
 
+Set `ANSIBLE_AUTH_MODE=terrapod` on the controller deployment to accept the opaque TerraPod browser and CLI sessions. In the disposable `cf` configuration, set `TP_ANSIBLE_AUTH_MODE=terrapod` to populate that binding. The controller and TerraPod identity service must share the D1 control database. Apply the controller schema alongside the existing `workspaces`, `identity_tokens`, and `identity_grants` schema. Integrators must allocate unique migration versions when composing the two migration sets. This mode authenticates the hashed bearer token and checks its current workspace grants, token expiry, revocation, and workspace deletion. It does not accept the fixture human tokens. The runner remains on its own authentication path.
+
+Provision `ansible:manage` and `ansible:approve` through a trusted administrator in the integrated deployment. The current TerraPod control API's identity grant allowlist needs to include both capabilities before it can administer those grants. `GET /workspaces/:id/permissions` returns the authenticated actor and current Ansible capabilities to a workspace reader. It also indicates whether the disposable Container dispatch handler is configured.
+
 All paths below start with `/api/v1/ansible`. Lists take `?workspace-id=WORKSPACE` and support `page[number]` and `page[size]`.
 
 - `GET, POST /job-templates`; `GET, PATCH, DELETE /job-templates/:id`; `GET, PUT /job-templates/:id/survey`; `POST /job-templates/:id/launch`.

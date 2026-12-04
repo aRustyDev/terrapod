@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
@@ -13,7 +14,7 @@ export async function worker(t, settings = {}) {
       name: "fixture", modules: [{ type: "ESModule", path: "worker.mjs", contents: code.outputFiles[0].text }],
       compatibilityDate: "2026-11-18", compatibilityFlags: ["nodejs_compat"],
       d1Databases: { DB: "ansible-db" }, r2Buckets: { ARTIFACTS: "fixture-artifacts" },
-      bindings: { FIXTURE_CREDENTIALS: JSON.stringify(credentials) },
+      bindings: { FIXTURE_CREDENTIALS: JSON.stringify(credentials), ...settings.bindings },
     }],
     ...(settings.persist ? { resourcePersistencePath: settings.persist } : {}),
   }));
@@ -148,4 +149,73 @@ test("restart preserves cancellation and a lost-runner fence", async t => {
   await second.call(internal + "/claims", { ...claimOptions, data: { "claim-id": randomUUID() }, expected: 204 });
   await second.call(internal + "/attempts/" + claimed.id + "/events", stop);
   assert.equal((await second.call(path)).attributes.status, "failed");
+});
+
+test("TerraPod bearer sessions use authoritative workspace grants and are fenced after revocation", async t => {
+  const { call: fixtureCall, db, mf, credentials } = await worker(t, {
+    bindings: { ANSIBLE_AUTH_MODE: "terrapod" },
+  });
+  const { api, workspace, job } = await import("./smoke.mjs");
+  await db.batch([
+    db.prepare("CREATE TABLE workspaces (id TEXT PRIMARY KEY, deleted_at INTEGER)"),
+    db.prepare("CREATE TABLE identity_grants (principal_id TEXT, workspace_id TEXT, capability TEXT, PRIMARY KEY(principal_id, workspace_id, capability))"),
+    db.prepare("CREATE TABLE identity_tokens (token_hash TEXT PRIMARY KEY, principal_id TEXT, expires_at INTEGER, revoked_at INTEGER)"),
+    db.prepare("INSERT INTO workspaces (id) VALUES (?), ('another-workspace')").bind(workspace),
+  ]);
+  const users = {};
+  const session = actor => {
+    const token = "cli." + randomBytes(32).toString("base64url");
+    users[actor] = token;
+    return createHash("sha256").update(token).digest("hex");
+  };
+  async function seed(actor, capabilities, target = workspace, ttl = 300) {
+    const hash = session(actor);
+    await db.batch([
+      db.prepare("INSERT INTO identity_tokens VALUES (?, ?, unixepoch() + ?, NULL)").bind(hash, actor, ttl),
+      ...capabilities.map(capability => db.prepare("INSERT INTO identity_grants VALUES (?, ?, ?)").bind(actor, target, capability)),
+    ]);
+    return hash;
+  }
+  const operatorHash = await seed("operator", ["run:read", "run:apply", "run:cancel", "ansible:manage", "ansible:approve"]);
+  await seed("reader", ["run:read", "state:read"]);
+  await seed("approver", ["run:read", "ansible:approve"]);
+  await seed("outsider", ["run:read"], "another-workspace");
+  await seed("expired", ["run:read"], workspace, -1);
+  await seed("state-only", ["state:read"]);
+  const call = client((path, options) => mf.dispatchFetch("http://localhost" + path, options), { users, runners: credentials.runners });
+  const permissions = api + "/workspaces/" + workspace + "/permissions";
+  await fixtureCall(permissions, { expected: 401 });
+  await call(permissions, { actor: "expired", expected: 401 });
+  await call(permissions, { actor: "outsider", expected: 404 });
+  await call(permissions, { actor: "state-only", expected: 403 });
+  assert.deepEqual((await call(permissions, { actor: "reader" })).attributes, {
+    actor: "reader", capabilities: ["run:read"], "container-dispatch": false,
+  });
+  await call(api + "/job-templates", { method: "POST", actor: "reader", data: job(), expected: 403 });
+  const template = await call(api + "/job-templates", { method: "POST", data: job(), expected: 201 });
+  const workflow = await call(api + "/workflow-templates", { method: "POST", expected: 201, data: {
+    "workspace-id": workspace, name: "Approval", nodes: [{ id: "review", kind: "approval" }], edges: [],
+  } });
+  const launch = await call(api + "/workflow-templates/" + workflow.id + "/launch", {
+    method: "POST", data: {}, key: randomUUID(), expected: 201,
+  });
+  const approval = api + "/launches/" + launch.id + "/nodes/review/actions/approve";
+  await call(approval, { method: "POST", expected: 403 });
+  await call(approval, { method: "POST", actor: "reader", expected: 403 });
+  await call(approval, { method: "POST", actor: "approver" });
+  const schedule = await call(api + "/schedules", { method: "POST", expected: 201, data: {
+    "workspace-id": workspace, "target-kind": "job-templates", "target-id": template.id,
+    cron: "*/10 * * * *", timezone: "America/New_York", enabled: true, answers: { dry_run: true },
+  } });
+  await call(api + "/schedules/" + schedule.id, { method: "PATCH", data: { enabled: false } });
+
+  const code = await build({ entryPoints: ["src/worker.ts"], bundle: true, platform: "node", format: "esm", write: false });
+  const { controller } = await import("data:text/javascript;base64," + Buffer.from(code.outputFiles[0].text).toString("base64"));
+  const admitted = controller({ DB: db, ANSIBLE_AUTH_MODE: "terrapod" }, "operator", Date.now, operatorHash);
+  await admitted.require(workspace, "ansible:manage");
+  await db.prepare("UPDATE identity_tokens SET revoked_at = unixepoch() WHERE token_hash = ?").bind(operatorHash).run();
+  await assert.rejects(admitted.createDefinition("job-templates", workspace, job()), { status: 403 });
+  await call(permissions, { expected: 401 });
+  await db.prepare("UPDATE workspaces SET deleted_at = unixepoch() WHERE id = ?").bind(workspace).run();
+  await call(permissions, { actor: "reader", expected: 404 });
 });

@@ -21,7 +21,6 @@ async function get(ctx: Context, id: string): Promise<Schedule> {
 function allowed(data: Record<string, unknown>, keys: string[]) {
   if (Object.keys(data).some(key => !keys.includes(key))) throw new HttpError(422, 'Unknown schedule attribute');
 }
-const grant = "EXISTS (SELECT 1 FROM ansible_grants WHERE actor=? AND workspace=? AND capability=?)";
 function fields(data: Record<string, unknown>, old?: Schedule) {
   const cron = Object.hasOwn(data, 'cron') ? data.cron : old?.cron, timezone = Object.hasOwn(data, 'timezone') ? data.timezone : (old?.timezone ?? 'UTC');
   check(cron, timezone);
@@ -47,7 +46,13 @@ export async function handleSchedules(ctx: Context, request: Request, path: stri
     if (f.enabled) await ctx.require(workspace, 'run:apply');
     const scheduleId = crypto.randomUUID(), next = nextOccurrence(f.cron, f.timezone, ctx.now);
     if (next === null) throw new HttpError(422, 'Cron has no occurrence in the supported horizon');
-    const inserted = await ctx.db.prepare('INSERT INTO ansible_schedules (id, workspace, target_kind, target_id, owner, cron, timezone, answers, enabled, created_at, next_at) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ' + grant + (f.enabled ? ' AND ' + grant : '')).bind(scheduleId, workspace, kind, id, ctx.actor, f.cron, f.timezone, JSON.stringify(f.answers), Number(f.enabled), ctx.now, next, ctx.actor, workspace, 'ansible:manage', ...(f.enabled ? [ctx.actor, workspace, 'run:apply'] : [])).run();
+    const manage = ctx.grantCheck(workspace, 'ansible:manage');
+    const apply = f.enabled ? ctx.grantCheck(workspace, 'run:apply') : null;
+    const inserted = await ctx.db.prepare(
+      'INSERT INTO ansible_schedules (id, workspace, target_kind, target_id, owner, cron, timezone, answers, enabled, created_at, next_at)' +
+      ' SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ' + manage.sql + (apply ? ' AND ' + apply.sql : ''),
+    ).bind(scheduleId, workspace, kind, id, ctx.actor, f.cron, f.timezone, JSON.stringify(f.answers), Number(f.enabled),
+      ctx.now, next, ...manage.values, ...(apply?.values ?? [])).run();
     if (!inserted.meta.changes) throw new HttpError(403, 'Workspace capability required');
     return json({ data: view(await get(ctx, scheduleId)) }, 201);
   }
@@ -83,12 +88,21 @@ export async function handleSchedules(ctx: Context, request: Request, path: stri
       if (next === null) throw new HttpError(422, 'Cron has no occurrence in the supported horizon');
     }
     const requireApply = f.enabled && !disablingOnly;
-    const result = await ctx.db.prepare('UPDATE ansible_schedules SET cron=?, timezone=?, answers=?, enabled=?, next_at=?, version=version+1 WHERE id=? AND version=? AND archived=0 AND ' + grant + (requireApply ? ' AND ' + grant : '')).bind(f.cron, f.timezone, JSON.stringify(f.answers), Number(f.enabled), next, s.id, s.version, ctx.actor, s.workspace, 'ansible:manage', ...(requireApply ? [s.owner, s.workspace, 'run:apply'] : [])).run();
+    const manage = ctx.grantCheck(s.workspace, 'ansible:manage');
+    const apply = requireApply ? ctx.asActor(s.owner).grantCheck(s.workspace, 'run:apply') : null;
+    const result = await ctx.db.prepare(
+      'UPDATE ansible_schedules SET cron=?, timezone=?, answers=?, enabled=?, next_at=?, version=version+1' +
+      ' WHERE id=? AND version=? AND archived=0 AND ' + manage.sql + (apply ? ' AND ' + apply.sql : ''),
+    ).bind(f.cron, f.timezone, JSON.stringify(f.answers), Number(f.enabled), next, s.id, s.version,
+      ...manage.values, ...(apply?.values ?? [])).run();
     if (!result.meta.changes) { await ctx.require(s.workspace, 'ansible:manage'); if (requireApply) await ctx.asActor(s.owner).require(s.workspace, 'run:apply'); throw new HttpError(409, 'Schedule changed'); }
     return json({ data: view(await get(ctx, s.id)) });
   }
   if (request.method === 'DELETE') {
-    const result = await ctx.db.prepare('UPDATE ansible_schedules SET archived=1, enabled=0, version=version+1 WHERE id=? AND version=? AND archived=0 AND ' + grant).bind(s.id, s.version, ctx.actor, s.workspace, 'ansible:manage').run();
+    const manage = ctx.grantCheck(s.workspace, 'ansible:manage');
+    const result = await ctx.db.prepare(
+      'UPDATE ansible_schedules SET archived=1, enabled=0, version=version+1 WHERE id=? AND version=? AND archived=0 AND ' + manage.sql,
+    ).bind(s.id, s.version, ...manage.values).run();
     if (!result.meta.changes) { await ctx.require(s.workspace, 'ansible:manage'); throw new HttpError(409, 'Schedule changed'); }
     return new Response(null, { status: 204 });
   }
