@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { recoveryOperator } from "./operator-client.mjs";
 import { appendReceipt, measureRecovery, readReceipts } from "../receipts.mjs";
 
 const exec = promisify(execFile);
@@ -31,15 +32,7 @@ async function main() {
   const { ADMIN_TOKEN, TRANSFER_TOKEN } = await privateJSON(opt.controlSecrets);
   const { TOKEN } = await privateJSON(opt.opsSecrets);
   for (const value of [ADMIN_TOKEN, TRANSFER_TOKEN, TOKEN]) assert.match(value, /^[a-f0-9]{64}$/);
-  const call = async (verb, side) => {
-    const response = await fetch(ops + "/warm", {
-      method: "POST", headers: { authorization: "Bearer " + TOKEN, "content-type": "application/json" },
-      body: JSON.stringify({ verb, ...(side ? { side } : {}) }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!response.ok) throw new Error("Warm fixture " + verb + " failed with HTTP " + response.status);
-    return (await response.json()).value;
-  };
+  const call = recoveryOperator({ origin: ops, token: TOKEN, scenario: "warm" });
 
   const dir = await mkdtemp(join(tmpdir(), "terrapod-hosted-warm-"));
   const journal = join(dir, "observer.ndjson");

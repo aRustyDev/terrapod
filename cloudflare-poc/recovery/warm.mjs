@@ -43,16 +43,20 @@ export async function readJournal(db, after, limit = 50) {
     "SELECT sequence,kind,payload FROM recovery_journal WHERE sequence>? ORDER BY sequence LIMIT ?", after, limit).all()).results;
 }
 
-export async function initializeFollower(db, sequence) {
+export function followerInitialization(db, sequence, { sealed = false } = {}) {
   if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error("Invalid baseline checkpoint");
-  await db.batch([
+  return [
     db.prepare("CREATE TABLE recovery_follower (id INTEGER PRIMARY KEY CHECK(id=1), sequence INTEGER NOT NULL, sealed INTEGER NOT NULL)"),
     db.prepare("CREATE TABLE recovery_replayed (sequence INTEGER PRIMARY KEY, digest TEXT NOT NULL)"),
     db.prepare("CREATE TRIGGER recovery_replayed_check BEFORE INSERT ON recovery_replayed " +
       "WHEN NOT EXISTS (SELECT 1 FROM recovery_follower WHERE id=1 AND sequence=NEW.sequence-1 AND sealed=0) " +
       "BEGIN SELECT RAISE(ABORT,'Follower is sealed or journal is discontinuous'); END"),
-    statement(db, "INSERT INTO recovery_follower VALUES (1,?,0)", sequence),
-  ]);
+    statement(db, "INSERT INTO recovery_follower VALUES (1,?,?)", sequence, Number(sealed)),
+  ];
+}
+
+export async function initializeFollower(db, sequence) {
+  await db.batch(followerInitialization(db, sequence));
 }
 
 export async function followerStatus(db) {

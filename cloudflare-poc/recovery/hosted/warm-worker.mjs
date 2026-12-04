@@ -48,7 +48,8 @@ async function execute(verb, env, side) {
    if (rows.length === 0) await db.prepare("INSERT INTO workspaces (id,name,execution_mode,created_at) VALUES (?,?,'local',unixepoch())").bind(env.FIXTURE_WORKSPACE,env.FIXTURE_NAME).run();
   }
  }
- await fixture(env.SOURCE,env); await fixture(env.TARGET,env);
+ await fixture(env.SOURCE,env);
+ if (verb !== 'promote') await fixture(env.TARGET,env);
  if (verb === 'setup') {
   if (await current(env.SOURCE,env,env.SOURCE_STATE) || await current(env.TARGET,env,env.TARGET_STATE)) throw Error('Fixture must start empty');
   await installJournal(env.SOURCE); await installFence(env.SOURCE,sourceNode,true);
@@ -76,14 +77,17 @@ async function execute(verb, env, side) {
  }
  if (verb === 'close') { await closeWriter(env.SOURCE,sourceNode); return {closed:true}; }
  if (verb === 'promote') {
+  await assertFenced(env.SOURCE,sourceNode);
   const status = await followerStatus(env.TARGET), latest = (await env.SOURCE.prepare('SELECT COALESCE(MAX(sequence),0) AS sequence FROM recovery_journal').first()).sequence;
   if (!status || status.sequence !== latest || latest < 1) throw Error('Follower is behind');
   const witness = await env.TARGET.prepare('SELECT sequence,receipt FROM recovery_checkpoint WHERE id=1').first();
   if (!witness || witness.sequence !== latest) throw Error('Missing replay witness');
-  await sealFollower(env.TARGET,latest);
   const gateTable = await env.TARGET.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='recovery_gate'").first();
-  if (gateTable) await assertFenced(env.TARGET,targetNode); else await installFence(env.TARGET,targetNode,false);
+  if (!gateTable) await fixture(env.TARGET,env);
+  if (!status.sealed) await sealFollower(env.TARGET,latest);
+  if (!gateTable) await installFence(env.TARGET,targetNode,false);
   const epoch = await promote({authority:env.AUTHORITY,source:env.SOURCE,target:env.TARGET,sourceNode,targetNode,operation,sequence:latest,verify:async () => {
+   await fixture(env.TARGET,env);
    const target = await current(env.TARGET,env,env.TARGET_STATE);
    if (!target || witness.receipt !== JSON.stringify(target)) throw Error('Target state mismatch');
   }});

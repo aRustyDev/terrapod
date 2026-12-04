@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { hostedBindings } from "./adapter.mjs";
+import { recoveryOperator } from "./operator-client.mjs";
 import { importBundle, verifyBundle, decryptEnvelope, SOURCE_COMMIT } from "../import.mjs";
 import { appendReceipt, measureRecovery, readReceipts } from "../receipts.mjs";
 
@@ -45,15 +46,7 @@ async function main() {
   const targetToken = (await privateJSON(opt.targetOpsSecrets)).TOKEN;
   const sourceBinding = hostedBindings({origin:sourceOps, token:sourceToken}), targetBinding = hostedBindings({origin:targetOps,token:targetToken});
   for (const value of [ADMIN_TOKEN, TRANSFER_TOKEN, TOKEN, sourceToken, targetToken]) assert.match(value, /^[a-f0-9]{64}$/);
-  const call = async (verb, side) => {
-    const response = await fetch(ops + "/cold", {
-      method: "POST", headers: { authorization: "Bearer " + TOKEN, "content-type": "application/json" },
-      body: JSON.stringify({ verb, ...(side ? { side } : {}) }),
-      signal: AbortSignal.timeout(30000),
-    });
-    if (!response.ok) throw new Error("Cold fixture " + verb + " failed with HTTP " + response.status);
-    return (await response.json()).value;
-  };
+  const call = recoveryOperator({ origin: ops, token: TOKEN, scenario: "cold" });
 
   const dir = await mkdtemp(join(tmpdir(), "terrapod-hosted-cold-"));
   const journal = join(dir, "observer.ndjson");

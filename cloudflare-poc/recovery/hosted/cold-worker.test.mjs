@@ -41,7 +41,64 @@ test('cold fixture promotes an independently imported encrypted state',async()=>
   const w=src.prepare('SELECT * FROM workspaces').get();
   await writeFile(dir+'/manifest.json',JSON.stringify({schemaVersion:1,sourceCommit:SOURCE_COMMIT,checkpoint:{sequence:1,committedAt:2},workspaces:[{id:w.id,name:w.name,currentVersionId:id,lockOwner:null,fence:0,stateDiverged:false,createdAt:w.created_at,states:[{id,serial:1,lineage:'test',sha256:sha,createdAt:1,committedAt:2,deletedAt:null}],configurations:[]}]}));
   await importBundle({bundleDir:dir,db:bindings.TARGET,state:target,artifacts:bucket(),broker});
-  const get=target.get; target.get=async key=>{assert.equal(dst.prepare('SELECT writable FROM recovery_gate WHERE id=1').get().writable,0); return get(key);};
-  assert.equal((await call({verb:'promote'})).status,200); assert.equal((await (await call({verb:'probe'})).json()).value.sha256,sha);
+  dst.prepare("UPDATE workspaces SET name='wrong-fixture'").run();
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(dst.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='recovery_gate'").get().n,0);
+  dst.prepare('UPDATE workspaces SET name=?').run(env.FIXTURE_NAME);
+  const batch=bindings.TARGET.batch;
+  let failBatch=true;
+  bindings.TARGET.batch=async statements=>{if (failBatch) {failBatch=false; return batch([...statements,bindings.TARGET.prepare('INSERT INTO missing_table VALUES (1)')]);} return batch(statements);};
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(dst.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name='recovery_gate'").get().n,0);
+  assert.equal(dst.prepare('SELECT count(*) AS n FROM workspace_tokens').get().n,0);
+  // Simulate a committed preparation whose response is lost.
+  bindings.TARGET.batch=async statements=>{await batch(statements); throw Error('lost D1 response');};
+  let failVerification=true;
+  const get=target.get; target.get=async key=>{assert.equal(dst.prepare('SELECT writable FROM recovery_gate WHERE id=1').get().writable,0); if (failVerification) {failVerification=false; throw Error('temporary object outage');} return get(key);};
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(dst.prepare('SELECT writable FROM recovery_gate WHERE id=1').get().writable,0);
+  assert.equal(authority.prepare('SELECT epoch FROM recovery_writer').get().epoch,1);
+  dst.exec('DROP TRIGGER recovery_fence_workspace_tokens_update');
+  dst.prepare("UPDATE workspace_tokens SET principal='different'").run();
+  dst.exec("CREATE TRIGGER recovery_fence_workspace_tokens_update BEFORE UPDATE ON workspace_tokens WHEN NOT EXISTS (SELECT 1 FROM recovery_gate WHERE id=1 AND writable=1) BEGIN SELECT RAISE(ABORT,'Recovery writer is fenced'); END");
+  assert.equal((await call({verb:'promote'})).status,409);
+  dst.exec('DROP TRIGGER recovery_fence_workspace_tokens_update');
+  dst.prepare("UPDATE workspace_tokens SET principal='principal'").run();
+  dst.exec("CREATE TRIGGER recovery_fence_workspace_tokens_update BEFORE UPDATE ON workspace_tokens WHEN NOT EXISTS (SELECT 1 FROM recovery_gate WHERE id=1 AND writable=1) BEGIN SELECT RAISE(ABORT,'Recovery writer is fenced'); END");
+  const prepareAuthority=bindings.AUTHORITY.prepare;
+  bindings.AUTHORITY.prepare=sql=>{
+   const statement=prepareAuthority(sql);
+   if (!sql.startsWith('UPDATE recovery_writer SET')) return statement;
+   return {bind:(...args)=>({first:async()=>{
+    await statement.bind(...args).first();
+    throw Error('response lost after authority committed');
+   }})};
+  };
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(authority.prepare('SELECT epoch FROM recovery_writer').get().epoch,2);
+  assert.equal(dst.prepare('SELECT writable FROM recovery_gate WHERE id=1').get().writable,0);
+  bindings.AUTHORITY.prepare=prepareAuthority;
+  const prepare=bindings.TARGET.prepare;
+  let failOpen=true;
+  bindings.TARGET.prepare=sql=>{
+   const statement=prepare(sql);
+   if (!sql.startsWith('UPDATE recovery_gate SET writable=1')) return statement;
+   const bind=statement.bind;
+   statement.bind=(...args)=>{const bound=bind(...args), first=bound.first; bound.first=async()=>{if (failOpen) {failOpen=false; throw Error('gate unavailable');} return first();}; return bound;};
+   return statement;
+  };
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(authority.prepare('SELECT epoch FROM recovery_writer').get().epoch,2);
+  assert.equal(dst.prepare('SELECT writable FROM recovery_gate WHERE id=1').get().writable,0);
+  const promoted=await call({verb:'promote'}); assert.equal(promoted.status,200);
+  const first=(await promoted.json()).value;
+  // The caller can lose the successful response and retry without a new epoch.
+  const retried=await call({verb:'promote'}); assert.equal(retried.status,200);
+  assert.deepEqual((await retried.json()).value,first);
+  assert.equal(first.epoch,2);
+  assert.equal(dst.prepare('SELECT count(*) AS n FROM workspace_tokens').get().n,1);
+  dst.prepare("INSERT INTO workspace_tokens VALUES ('new-hash',?,'new-principal')").run(env.FIXTURE_WORKSPACE);
+  assert.equal((await call({verb:'promote'})).status,200);
+  assert.equal((await (await call({verb:'probe'})).json()).value.sha256,sha);
  } finally {src.close();dst.close();authority.close();await rm(dir,{recursive:true,force:true});}
 });
