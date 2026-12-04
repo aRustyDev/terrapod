@@ -135,12 +135,13 @@ test('Ansible routing preserves authentication, body and response headers', asyn
       assert.equal(await new Response(init?.body).text(), 'payload')
       return new Response('accepted', { status: 201, headers: { 'x-artifact-sha256': 'digest' } })
     }
-    const request = new Request('https://web.invalid/api/v1/ansible/launches?x=1', { method: 'POST', headers: { origin: 'https://web.invalid', authorization: 'Bearer token', 'idempotency-key': 'intent' }, body: 'payload' })
+    const request = new Request('https://web.invalid/api/v1/ansible/launches?x=1', { method: 'POST', headers: { origin: 'https://public.invalid', 'sec-fetch-site': 'same-origin', authorization: 'Bearer token', 'idempotency-key': 'intent' }, body: 'payload' })
     const response = await proxy(request)
     assert.equal(response.status, 201)
     assert.equal(response.headers.get('x-artifact-sha256'), 'digest')
     assert.equal(await response.text(), 'accepted')
     assert.equal((await proxy(new Request('https://web.invalid/api/v1/ansible/launches', { headers: { origin: 'https://other.invalid' } }))).status, 403)
+    assert.equal((await proxy(new Request('https://web.invalid/api/v1/ansible/launches', { headers: { 'sec-fetch-site': 'cross-site' } }))).status, 403)
   } finally {
     globalThis.fetch = oldFetch
     if (oldAnsible === undefined) delete process.env.ANSIBLE_API_URL; else process.env.ANSIBLE_API_URL = oldAnsible

@@ -3463,7 +3463,7 @@ function WorkspaceDetailContent() {
           </div>
         )}
 
-        {activeTab === 'ansible' && ansiblePermissions && <AnsiblePanel workspaceId={workspaceId} permissions={ansiblePermissions} />}
+        {activeTab === 'ansible' && ansiblePermissions && <AnsiblePanel key={workspaceId} workspaceId={workspaceId} permissions={ansiblePermissions} />}
 
         {/* Configuration Tab (workspace settings) */}
         {activeTab === 'configuration' && (

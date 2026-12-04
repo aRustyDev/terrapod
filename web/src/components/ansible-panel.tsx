@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch, fetchAllPages, parseApiError } from '@/lib/api'
 
 const base = '/api/v1/ansible'
+const authOptions = { signOutOnUnauthorized: false }
+const ansibleFetch = (path: string, init?: RequestInit) => apiFetch(path, init, authOptions)
 type Permissions = { actor: string; capabilities: string[]; 'container-dispatch': boolean }
 type Question = { name: string; type: 'string' | 'integer' | 'number' | 'boolean' | 'choice'; required?: boolean; default?: string | number | boolean; choices?: string[] }
 type Node = { id: string; kind: string; status: string; nativeArtifacts?: Record<string, unknown>; result?: { targets: string[]; hosts: unknown[]; 'has-artifact': boolean } }
@@ -13,21 +15,21 @@ type Lists = Record<string, Item[]>
 const collections = ['job-templates', 'workflow-templates', 'schedules', 'launches'] as const
 const button = 'rounded-md bg-slate-700 px-3 py-1.5 text-sm text-slate-100 hover:bg-slate-600 disabled:opacity-50'
 const input = 'rounded-md border border-slate-600 bg-slate-900 px-2 py-1 text-slate-100'
-const pathId = (value: string) => encodeURIComponent(value)
+const pathId = (value: string) => encodeURIComponent(value).replaceAll('%3A', ':')
 
 export function useAnsiblePermissions(workspaceId: string): Permissions | null {
-  const [permissions, setPermissions] = useState<Permissions | null>(null)
+  const [probe, setProbe] = useState<{ workspaceId: string; permissions: Permissions | null } | null>(null)
   useEffect(() => {
     let live = true
-    setPermissions(null)
-    apiFetch(`${base}/workspaces/${pathId(workspaceId)}/permissions`).then(async response => {
+    ansibleFetch(`${base}/workspaces/${pathId(workspaceId)}/permissions`).then(async response => {
       if (!response.ok) return null
       const attrs = (await response.json()).data?.attributes as Permissions | undefined
       return attrs && Array.isArray(attrs.capabilities) && attrs.capabilities.includes('run:read') ? attrs : null
-    }).then(value => { if (live) setPermissions(value) }).catch(() => { if (live) setPermissions(null) })
+    }).then(permissions => { if (live) setProbe({ workspaceId, permissions }) })
+      .catch(() => { if (live) setProbe({ workspaceId, permissions: null }) })
     return () => { live = false }
   }, [workspaceId])
-  return permissions
+  return probe?.workspaceId === workspaceId ? probe.permissions : null
 }
 
 export function AnsiblePanel({ workspaceId, permissions }: { workspaceId: string; permissions: Permissions }) {
@@ -42,12 +44,12 @@ export function AnsiblePanel({ workspaceId, permissions }: { workspaceId: string
   const can = (cap: string) => permissions.capabilities.includes(cap)
   const load = useCallback(async () => {
     try {
-      const rows = await Promise.all(collections.map(kind => fetchAllPages<Item>(`${base}/${kind}?workspace-id=${pathId(workspaceId)}`)))
+      const rows = await Promise.all(collections.map(kind => fetchAllPages<Item>(`${base}/${kind}?workspace-id=${pathId(workspaceId)}`, 100, authOptions)))
       setLists(Object.fromEntries(collections.map((kind, index) => [kind, rows[index]])))
     } catch (e) { setError(e instanceof Error ? e.message : t('loadFailed')) }
   }, [workspaceId, t])
   const detail = useCallback(async (id: string) => {
-    const response = await apiFetch(`${base}/launches/${pathId(id)}`)
+    const response = await ansibleFetch(`${base}/launches/${pathId(id)}`)
     if (!response.ok) throw new Error(await parseApiError(response))
     setSelected((await response.json()).data)
   }, [])
@@ -60,7 +62,7 @@ export function AnsiblePanel({ workspaceId, permissions }: { workspaceId: string
   async function action(path: string) {
     setBusy(true); setError('')
     try {
-      const response = await apiFetch(`${base}${path}`, { method: 'POST' })
+      const response = await ansibleFetch(`${base}${path}`, { method: 'POST' })
       if (!response.ok) throw new Error(await parseApiError(response))
       if (selected) await detail(selected.id)
       await load()
@@ -69,7 +71,7 @@ export function AnsiblePanel({ workspaceId, permissions }: { workspaceId: string
   async function choose(item: Item) {
     setError(''); setTemplate(null); pending.current = null
     try {
-      const response = await apiFetch(`${base}/${item.type}/${pathId(item.id)}/survey`)
+      const response = await ansibleFetch(`${base}/${item.type}/${pathId(item.id)}/survey`)
       if (!response.ok) throw new Error(await parseApiError(response))
       const questions = (await response.json()).data.attributes.questions as Question[]
       setTemplate({ ...item, attributes: { ...item.attributes, survey: questions } })
@@ -87,7 +89,7 @@ export function AnsiblePanel({ workspaceId, permissions }: { workspaceId: string
     const attempt = pending.current ?? { key: crypto.randomUUID(), path, body }
     pending.current = attempt; setBusy(true); setError('')
     try {
-      const response = await apiFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/vnd.api+json', 'Idempotency-Key': attempt.key }, body })
+      const response = await ansibleFetch(path, { method: 'POST', headers: { 'Content-Type': 'application/vnd.api+json', 'Idempotency-Key': attempt.key }, body })
       if (!response.ok) {
         if (response.status < 500) pending.current = null
         throw new Error(await parseApiError(response))
@@ -99,7 +101,7 @@ export function AnsiblePanel({ workspaceId, permissions }: { workspaceId: string
   async function artifact(node: string, kind: string) {
     if (!selected) return
     try {
-      const response = await apiFetch(`${base}/launches/${pathId(selected.id)}/artifacts/${pathId(node)}/${kind}`)
+      const response = await ansibleFetch(`${base}/launches/${pathId(selected.id)}/artifacts/${pathId(node)}/${kind}`)
       if (!response.ok) throw new Error(await parseApiError(response))
       const url = URL.createObjectURL(await response.blob())
       const a = document.createElement('a'); a.href = url; a.download = `${node}-${kind}`; a.click(); URL.revokeObjectURL(url)
