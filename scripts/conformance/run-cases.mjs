@@ -13,12 +13,12 @@ async function request(f,path,method='GET',body) {
  const r=await fetch(new URL(path,f.origin),{method,headers,body:body===undefined?undefined:JSON.stringify(body),redirect:'manual',signal:AbortSignal.timeout(15000)});
  let json;try{json=await r.json();}catch{json=null;}return {status:r.status,json};
 }
-const schema={workspaceStatus:'number',configStatus:'number',uploadStatus:'number',runStatus:'number',cancelStatus:'number',readStatus:'number',stateStatus:'number',uploadSameOrigin:'boolean',cancelled:'boolean'};
-export const cases=[{id:'run.configured-cancellation',title:'Cancel a configured run',evidence:'local',schema,
- validateSource:x=>x.workspaceStatus===201 && x.configStatus===201 && x.uploadSameOrigin && x.uploadStatus===200 && x.runStatus===201 && x.cancelStatus===200 && x.readStatus===200 && x.cancelled && x.stateStatus===404,
+const schema={executionMode:'enum',workspaceStatus:'number',configStatus:'number',uploadStatus:'number',runStatus:'number',cancelStatus:'number',readStatus:'number',stateStatus:'number',uploadSameOrigin:'boolean',cancelled:'boolean'};
+export const cases=[{id:'run.configured-cancellation',title:'Cancel a configured run',evidence:'local',schema, enums:{executionMode:['agent']},
+ validateSource:x=>x.executionMode==='agent' && x.workspaceStatus===201 && x.configStatus===201 && x.uploadSameOrigin && x.uploadStatus===200 && x.runStatus===201 && x.cancelStatus===200 && x.readStatus===200 && x.cancelled && x.stateStatus===404,
  async run(f) {
-  const out={workspaceStatus:0,configStatus:0,uploadStatus:0,runStatus:0,cancelStatus:0,readStatus:0,stateStatus:0,uploadSameOrigin:false,cancelled:false};
-  const ws=await request(f,api+'/organizations/default/workspaces','POST',{data:{type:'workspaces',attributes:{name:'conformance-'+randomUUID(),'execution-mode':'remote'}}});out.workspaceStatus=ws.status;
+  const out={executionMode:'agent',workspaceStatus:0,configStatus:0,uploadStatus:0,runStatus:0,cancelStatus:0,readStatus:0,stateStatus:0,uploadSameOrigin:false,cancelled:false};
+  const ws=await request(f,api+'/organizations/default/workspaces','POST',{data:{type:'workspaces',attributes:{name:'conformance-'+randomUUID(),'execution-mode':out.executionMode}}});out.workspaceStatus=ws.status;
   const wid=ws.json?.data?.id;if(typeof wid!=='string')return out;
   const cv=await request(f,api+'/workspaces/'+encodeURIComponent(wid)+'/configuration-versions','POST',{data:{type:'configuration-versions',attributes:{'auto-queue-runs':false,speculative:true}}});out.configStatus=cv.status;
   const cid=cv.json?.data?.id, raw=cv.json?.data?.attributes?.['upload-url']; let upload;

@@ -93,11 +93,11 @@ function project(c, value) {
   }
   return out;
 }
-async function fixture(which, dir) {
+async function fixture(which, dir, signal) {
   const module = await import(`./fixture-${which}.mjs`);
   const start = which === 'upstream' ? module.startUpstream : module.startTarget;
   if (typeof start !== 'function') throw new Error('fixture entry point missing');
-  const f = await start(which === 'upstream' ? { sourceDir: dir } : { candidateDir: dir });
+  const f = await start(which === 'upstream' ? { sourceDir: dir, signal } : { candidateDir: dir, signal });
   if (!f || typeof f.origin !== 'string' || typeof f.adminToken !== 'string' || typeof f.fingerprint !== 'string' || typeof f.close !== 'function') throw new Error('fixture invalid');
   const url = new URL(f.origin);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
@@ -108,10 +108,22 @@ async function fixture(which, dir) {
   }
   return f;
 }
+let interrupted = 0;
+
 async function observe(which, dir, cases) {
+  const controller = new AbortController();
+  const stop = code => {
+    interrupted ||= code;
+    controller.abort();
+  };
+  const onInterrupt = () => stop(130);
+  const onTermination = () => stop(143);
+  process.on('SIGINT', onInterrupt);
+  process.on('SIGTERM', onTermination);
   let f;
   try {
-    f = await fixture(which, dir);
+    f = await fixture(which, dir, controller.signal);
+    controller.signal.throwIfAborted();
     const image = process.env.TERRAPOD_TOFU_IMAGE;
     if (image && cases.some(c => c.id === 'opentofu.discovery-init')) {
       const { addTofuDockerInit } = await import('./tofu-fixture.mjs');
@@ -123,6 +135,7 @@ async function observe(which, dir, cases) {
     }
     const observations = [];
     for (const c of cases) {
+      controller.signal.throwIfAborted();
       if (c.requires?.some(key => !f.capabilities?.[key])) {
         observations.push({ id: c.id, blocked: 'fixture capability unavailable' });
         continue;
@@ -137,8 +150,17 @@ async function observe(which, dir, cases) {
         observations.push({ id: c.id, blocked: 'case could not be observed' });
       }
     }
+    controller.signal.throwIfAborted();
     return { version: VERSION, fingerprint: f.fingerprint, observations };
-  } finally { if (f && typeof f.close === 'function') await f.close(); }
+  } finally {
+    try {
+      await f?.close();
+      controller.signal.throwIfAborted();
+    } finally {
+      process.removeListener('SIGINT', onInterrupt);
+      process.removeListener('SIGTERM', onTermination);
+    }
+  }
 }
 function validateCapture(data, cases) {
   if (!isObject(data) || data.version !== VERSION || data.fingerprint !== sourceCommit || !Array.isArray(data.observations) || data.observations.length !== cases.length || typeof data.integrity !== 'string') throw new Error('invalid source capture');
@@ -218,6 +240,11 @@ async function main() {
   throw new Error('use inventory, capture, or compare');
 }
 main().catch(error => {
+  if (interrupted) {
+    console.error('BLOCKED: conformance interrupted');
+    process.exitCode = interrupted;
+    return;
+  }
   const storageExhausted = [error?.message, error?.stderr, error?.cause?.stderr]
     .some(text => typeof text === 'string' && /no space left on device/i.test(text));
   console.error(storageExhausted
