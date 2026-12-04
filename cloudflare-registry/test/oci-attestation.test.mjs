@@ -159,6 +159,16 @@ test('warm policy upgrade promotes cached bytes, bypasses stale TTL and preserve
     assert.equal((await get(denied)).status,200);
     let db=await mf.getD1Database('DB');
     await db.batch([db.prepare('DELETE FROM oci_mirror_attestations'),db.prepare('DELETE FROM oci_mirror_manifest_coverage')]);
+    latest = unrelated;
+    await updateBindings({...bindings(p),OCI_MIRROR_TAG_TTL_SECONDS:'0'});
+    paths.length=0;
+    const pinned = await get('latest','HEAD');
+    assert.equal(pinned.status,200);
+    assert.equal(pinned.headers.get('Docker-Content-Digest'),digest);
+    assert.ok(!paths.some(s=>s.endsWith('/manifests/latest')));
+    db=await mf.getD1Database('DB');
+    await db.batch([db.prepare('DELETE FROM oci_mirror_attestations'),db.prepare('DELETE FROM oci_mirror_manifest_coverage')]);
+    latest = root;
     await updateBindings({...bindings(p),OCI_MIRROR_TAG_TTL_SECONDS:'86400'});
     db=await mf.getD1Database('DB');
     paths.length=0;

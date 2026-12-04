@@ -335,8 +335,8 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
   const rawTTL = (env as RegistryEnv & { OCI_MIRROR_TAG_TTL_SECONDS?: string }).OCI_MIRROR_TAG_TTL_SECONDS;
   const ttl = rawTTL === undefined ? 86400 : Number(rawTTL);
   if (!Number.isSafeInteger(ttl) || ttl < 0) fail(400,'UNSUPPORTED','invalid OCI mirror tag TTL');
+  if (previous && ttl === 0) return;
   if (previous && await eligibleMirrorManifest(env,origin.origin,name,previous.digest)) {
-    if (ttl === 0) return;
     const refresh = await first(env,'SELECT checked_at FROM oci_mirror_tag_refreshes WHERE repository=? AND tag=?',name,tag);
     if (refresh && Date.now() - refresh.checked_at < ttl * 1000) return;
   }
