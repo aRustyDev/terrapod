@@ -1,6 +1,8 @@
 # Cloudflare runtime integration
 
-Apply `runtime.patch` from a separate checkout of the public Cloudflare fixture at `40b796445b07e56b14ffb866f16e61ccead3bb86`. It also applies to the fixture merged in [#13](https://github.com/aRustyDev/terrapod/pull/13), including its runner upload-origin and state snapshot checks. The patch adds correlation to the control and compute Workers, runner, transfer gateway, and state outbox. The correlation fields are operational telemetry. D1 holds the durable claim, state commit, and recovery receipts.
+Apply `runtime.patch` from a separate checkout at `1c40e2fe58c733aeaf77f4b51ee229f58a5ec027`, which includes the commit-pinned VCS fixture in [#34](https://github.com/aRustyDev/terrapod/pull/34). The patch preserves the VCS reconciliation path and runner upload-origin and state snapshot checks. The patch adds correlation to the control and compute Workers, runner, transfer gateway, and state outbox. The correlation fields are operational telemetry. D1 holds the durable claim, state commit, and recovery receipts.
+
+The first hosted deployment used the earlier Cloudflare fixture at `40b796445b07e56b14ffb866f16e61ccead3bb86`. The [earlier runtime patch](https://github.com/aRustyDev/terrapod/blob/4c86c44deb2c35b611e406fc19bd96dde4ee1f9d/cloudflare-observability/runtime.patch) reproduces that source baseline.
 
 ```sh
 git apply --check /path/to/cloudflare-observability/runtime.patch
@@ -14,7 +16,7 @@ node --test --test-concurrency=1 test/*.test.mjs
 
 Set `TP_OPENSSL_BIN` to an OpenSSL binary with Ed25519 support when the system binary lacks it. Set `TP_TOFU_BIN` to the actual OpenTofu 1.12.4 executable to exercise the stock-client and managed-run scenarios in the isolated runner environment. Run the managed-execution test with `TP_TEST_DISABLE_TELEMETRY=true` to verify its D1 audit and recovery assertions without custom events.
 
-Use a fresh `TP_FIXTURE_PREFIX=terrapod-obs-<8-to-12-lowercase-hex>` and set `TP_WORKERS_SUBDOMAIN` to the account's existing Workers subdomain. Generate fixture credentials in a new private directory outside the checkout with `node deploy/create-fixture-secrets.mjs`. Build and deploy the broker, compute Worker, and control Worker with `cf deploy --mode fixture --secrets-file` and each role's file. Apply the control schema to the dedicated D1 database. Verify the previewed bindings before uploading and use the assigned Workers hostname for this fixture. The broker and compute Worker are private with service bindings.
+Use a fresh `TP_FIXTURE_PREFIX=terrapod-obs-<8-to-12-lowercase-hex>` and set `TP_WORKERS_SUBDOMAIN` to the account's existing Workers subdomain. Generate fixture credentials in a new private directory outside the checkout with `node deploy/create-fixture-secrets.mjs`. Build and deploy the broker, compute Worker, and control Worker with `cf deploy --mode fixture --secrets-file` and the secrets declared by each Worker. Omit `VCS_FIXTURE_KEY` from the observability control upload. Apply the control schema to the dedicated D1 database. Verify the previewed bindings before uploading and use the assigned Workers hostname for this fixture. The broker and compute Worker are private with service bindings.
 
 ```sh
 TP_HOSTED_SMOKE=yes node deploy/observability-smoke.mjs /path/to/control.json /path/to/new-receipt.json

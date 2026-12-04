@@ -19,7 +19,7 @@ index 881fc51..ffe6d2a 100644
        LOCAL_STAGING: bindings.text("true"),
        STATE_EVENTS: bindings.durableObject({ worker: control, exportName: "StateEvents" }),
 diff --git a/cloudflare-poc/compute/cloudflare.config.ts b/cloudflare-poc/compute/cloudflare.config.ts
-index e5db0dc..adf0605 100644
+index a7d2431..6a450fe 100644
 --- a/cloudflare-poc/compute/cloudflare.config.ts
 +++ b/cloudflare-poc/compute/cloudflare.config.ts
 @@ -14,7 +14,7 @@ const runner = defineContainer({
@@ -99,10 +99,10 @@ index 0000000..b434500
 +receipt.stateVersion = state.id; receipt.completed = true; await save();
 +console.log(JSON.stringify({ check: "managed-plan-apply", workspace: ws.id, run: run.id, stateVersion: state.id, receipt: receiptPath }));
 diff --git a/cloudflare-poc/runner/once.mjs b/cloudflare-poc/runner/once.mjs
-index c0c1b5a..779f761 100644
+index 036473b..ee82d02 100644
 --- a/cloudflare-poc/runner/once.mjs
 +++ b/cloudflare-poc/runner/once.mjs
-@@ -17,10 +17,24 @@ const jobToken = process.env.TP_AUTH_TOKEN;
+@@ -21,10 +21,24 @@ const jobToken = process.env.TP_AUTH_TOKEN;
  const tofu = process.env.TP_TOFU_BIN;
  if ((!token && !jobToken) || !tofu) throw new Error("A runner credential and TP_TOFU_BIN are required");
  
@@ -128,14 +128,16 @@ index c0c1b5a..779f761 100644
  }
  
  async function expected(response, status, operation) {
-@@ -208,5 +222,5 @@ async function perform(lease, directory, log) {
+@@ -233,7 +247,7 @@ async function perform(lease, directory, log) {
    }
    await execute(directory, ["apply", "-no-color", "-input=false", "approved.tfplan"], lease, variables, log);
    // Preserve resulting state even if the optional log upload fails.
 -  await publishLog(path, lease.token, log).catch(() => console.error("Run log upload failed"));
 +  await publishLog(path, lease.token, log).catch(() => event("runner.log", { outcome: "failed" }));
  
-@@ -274,19 +288,24 @@ if (jobToken) {
+   const state = await readStateSnapshot(statePath);
+   if (baseline && stateFingerprints(state).content === baseline.content) {
+@@ -298,19 +312,24 @@ if (jobToken) {
  if (claim.status !== 204) {
    await expected(claim, 200, "Claim run");
    const lease = await claim.json();
@@ -162,7 +164,7 @@ index c0c1b5a..779f761 100644
    } finally {
      await rm(directory, { recursive: true, force: true });
 diff --git a/cloudflare-poc/src/compute.ts b/cloudflare-poc/src/compute.ts
-index ea304ee..21cf169 100644
+index 08cc3d5..fa7fa6b 100644
 --- a/cloudflare-poc/src/compute.ts
 +++ b/cloudflare-poc/src/compute.ts
 @@ -1,8 +1,10 @@
@@ -176,7 +178,7 @@ index ea304ee..21cf169 100644
    GATEWAY: DurableObjectNamespace<GatewayContainer>;
    RUNNER: DurableObjectNamespace<RunnerContainer>;
    CONTROL_URL: string;
-@@ -20,6 +22,7 @@ interface ComputeEnv {
+@@ -21,6 +23,7 @@ interface ComputeEnv {
  interface Assignment {
    run: string;
    phase: "plan" | "apply";
@@ -184,7 +186,7 @@ index ea304ee..21cf169 100644
  }
  
  const gatewayPort = 8443;
-@@ -47,11 +50,12 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+@@ -48,11 +51,12 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
            ...(this.env.FIXTURE_HTTP_TRANSFERS === "true" ? { TP_FIXTURE_BOUND_STAGING: "true" } :
              { TP_TLS_CERT_PEM: this.env.TLS_CERT_PEM, TP_TLS_KEY_PEM: this.env.TLS_KEY_PEM }),
            TP_LISTEN: "0.0.0.0:8443",
@@ -198,7 +200,7 @@ index ea304ee..21cf169 100644
          await scheduler.wait(1000);
        }
      });
-@@ -115,6 +119,7 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+@@ -116,6 +120,7 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
      try {
        await this.startGateway(container);
        const port = container.getTcpPort(publicUpload ? gatewayPort : gatewayInternalPort);
@@ -206,7 +208,7 @@ index ea304ee..21cf169 100644
        let ready = false;
        for (let attempt = 0; attempt < 40; attempt++) {
          try {
-@@ -125,6 +130,8 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+@@ -126,6 +131,8 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
          } catch { /* retry only the readiness probe */ }
          await scheduler.wait(250);
        }
@@ -215,7 +217,7 @@ index ea304ee..21cf169 100644
        if (!ready) return new Response(null, { status: 503 });
        return await port.fetch(new Request("http://container" + path + new URL(request.url).search, request));
      } finally {
-@@ -138,7 +145,7 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
+@@ -139,7 +146,7 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
        const container = this.ctx.container;
        if (this.active === 0 && container?.running) {
          await container.destroy();
@@ -224,7 +226,7 @@ index ea304ee..21cf169 100644
        }
      });
    }
-@@ -186,15 +193,16 @@ export class RunnerContainer extends DurableObject<ComputeEnv> {
+@@ -188,15 +195,16 @@ export class RunnerContainer extends DurableObject<ComputeEnv> {
        TP_RUN_ID: assignment.run,
        TP_RUN_PHASE: assignment.phase,
        TP_TOFU_BIN: "/usr/local/bin/tofu",
@@ -245,7 +247,7 @@ index ea304ee..21cf169 100644
      }));
      });
    }
-@@ -235,7 +243,7 @@ export default {
+@@ -237,7 +245,7 @@ export default {
      const job = /^\/run\/(run-[a-f0-9-]{36})\/(plan|apply)$/.exec(pathname);
      if (!job || request.method !== "POST") return new Response(null, { status: 404 });
      const phase = job[2] === "plan" ? "plan" : "apply";
@@ -255,15 +257,15 @@ index ea304ee..21cf169 100644
    },
  } satisfies ExportedHandler<ComputeEnv>;
 diff --git a/cloudflare-poc/src/control.ts b/cloudflare-poc/src/control.ts
-index c6db946..cae509e 100644
+index 0a9f402..e12766f 100644
 --- a/cloudflare-poc/src/control.ts
 +++ b/cloudflare-poc/src/control.ts
 @@ -1,3 +1,4 @@
 +import { attemptFields, logEvent, normalizedRequestId, REQUEST_ID_HEADER } from "./observability";
- import { createHmac } from "node:crypto";
- import { AwsClient } from "aws4fetch";
- import { encryptedSize, plaintext } from "./envelope";
-@@ -23,9 +24,12 @@ export interface StateEvent {
+ import { driftAttributes, setDriftSettings } from "./drift";
+ import { handleVcsConnections } from "./vcs-connections";
+ import { prepareVcsBinding, specifiesVcs, vcsBindingResource, vcsEnabled, vcsRefs, vcsWebhook, type VcsEnv } from "./vcs";
+@@ -26,9 +27,12 @@ export interface StateEvent {
    kind: string;
    created_at: number;
    serial: number;
@@ -271,12 +273,12 @@ index c6db946..cae509e 100644
 +  request_id?: string;
  }
  
- export interface ControlEnv {
+ export interface ControlEnv extends VcsEnv {
 +  TP_TELEMETRY_DISABLED?: string;
    MAINTENANCE_MODE?: string;
    COMPUTE?: Fetcher;
    OPERATOR_GATEWAY?: Fetcher;
-@@ -93,6 +97,7 @@ interface StateVersion {
+@@ -96,6 +100,7 @@ interface StateVersion {
    id: string;
    workspace_id: string;
    actor: string;
@@ -284,7 +286,7 @@ index c6db946..cae509e 100644
    fence: number;
    serial: number;
    lineage: string;
-@@ -358,6 +363,9 @@ async function reserve(request: Request, env: ControlEnv, ws: Workspace, who: Ac
+@@ -361,6 +366,9 @@ async function reserve(request: Request, env: ControlEnv, ws: Workspace, who: Ac
    ).bind(key, who.id, serial, lineage, md5, created + grantTTL, created, who.identityTokenHash ?? null, who.runnerLeaseHash ?? null, who.runnerLeaseNonce ?? null, ws.id, who.id, ws.fence, ws.latest_version,
      ...(who.grants ? [who.id, who.identityTokenHash] : []), ...(who.run ? [who.runnerLeaseHash, who.runnerLeaseNonce] : [])).first<StateVersion>();
    if (!reservation) throw new HttpError(409, "Workspace lock or current state changed");
@@ -294,7 +296,7 @@ index c6db946..cae509e 100644
    return json({ data: stateResource(request, env, reservation, true) }, 201);
  }
  
-@@ -464,13 +472,16 @@ async function startTransfer(request: Request, env: ControlEnv, sv: StateVersion
+@@ -467,13 +475,16 @@ async function startTransfer(request: Request, env: ControlEnv, sv: StateVersion
    const uploadURL = await storageGrant(request, env, sv, transfer);
    await env.DB.prepare("INSERT INTO transfers (id, version_id, wrapped_key, expires_at) VALUES (?, ?, ?, ?)")
      .bind(transferID, sv.id, wrapped, expiry).run();
@@ -312,7 +314,7 @@ index c6db946..cae509e 100644
    const size = integer(input.size, 1, maxState, "state size");
    const md5 = string(input.md5, md5Pattern, "state digest");
    const sha256 = string(input.sha256, shaPattern, "state SHA-256");
-@@ -525,6 +536,9 @@ async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Trans
+@@ -528,6 +539,9 @@ async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Trans
      }
      throw new HttpError(409, "Workspace lock, lineage, or state version advanced");
    }
@@ -322,7 +324,7 @@ index c6db946..cae509e 100644
    return new Response(null, { status: 200 });
  }
  
-@@ -547,7 +561,7 @@ async function transferRoutes(request: Request, env: ControlEnv, pathname: strin
+@@ -550,7 +564,7 @@ async function transferRoutes(request: Request, env: ControlEnv, pathname: strin
    if (!transferID || !uploadID.test(transferID)) throw new HttpError(404, "Not found");
    const transfer = await getTransfer(env, transferID, sv.id);
    if (request.method === "POST" && action === "commit") {
@@ -331,7 +333,7 @@ index c6db946..cae509e 100644
    }
    if (request.method === "PUT" && action === "stage" && env.LOCAL_STAGING === "true") {
      if (transfer.expires_at <= now()) throw new HttpError(403, "Upload expired");
-@@ -1010,7 +1024,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
+@@ -1070,7 +1084,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
      const localFixture = Boolean(env.OPERATOR_GATEWAY);
      if (!localFixture && !env.COMPUTE) throw new HttpError(503, "State gateway unavailable");
      const forwarded = new Request(localFixture ? target : new URL(pathname, "https://compute"), {
@@ -341,18 +343,20 @@ index c6db946..cae509e 100644
      const response = await (env.OPERATOR_GATEWAY ?? env.COMPUTE!).fetch(forwarded);
      if (response.status >= 300 && response.status < 400) throw new HttpError(502, "Unexpected gateway redirect");
 diff --git a/cloudflare-poc/src/index.ts b/cloudflare-poc/src/index.ts
-index d28afa8..c9e2d36 100644
+index 38d44db..bdc7576 100644
 --- a/cloudflare-poc/src/index.ts
 +++ b/cloudflare-poc/src/index.ts
-@@ -1,5 +1,6 @@
-+import { REQUEST_ID_HEADER, requestId, logEvent, spanAttributes, attemptFields, normalizedRequestId } from "./observability";
+@@ -1,7 +1,8 @@
  import { isFixtureTransfer } from "./fixture-transfers";
+ import { scheduleDrift } from "./drift";
++import { REQUEST_ID_HEADER, requestId, logEvent, spanAttributes, attemptFields, normalizedRequestId } from "./observability";
+ import { pollVcs, publishVcsStatuses, resolveVcsConfiguration, vcsEnabled } from "./vcs";
 -import { DurableObject } from "cloudflare:workers";
 +import { DurableObject, tracing } from "cloudflare:workers";
  import { handle, sweepExpiredTransfers, type ControlEnv, type StateEvent, type Workspace } from "./control";
  import { HttpError, json, now } from "./http";
  import { autoConfirmRuns, expireRuns } from "./runs";
-@@ -84,28 +85,35 @@ export class StateEvents extends DurableObject<ControlEnv> {
+@@ -86,28 +87,35 @@ export class StateEvents extends DurableObject<ControlEnv> {
      }
      if (path !== "/event" || request.method !== "POST") return new Response(null, { status: 404 });
  
@@ -394,7 +398,7 @@ index d28afa8..c9e2d36 100644
    await response.body?.cancel();
    if (!response.ok) throw new Error("Runner dispatch was not accepted");
  }
-@@ -117,47 +125,61 @@ async function dispatchRuns(env: ControlEnv): Promise<void> {
+@@ -119,21 +127,36 @@ async function dispatchRuns(env: ControlEnv): Promise<void> {
      "SELECT id, status FROM managed_runs WHERE status IN ('queued', 'apply_queued') AND runner_policy <> 'private'" +
      " ORDER BY created_at, id LIMIT 8",
    ).all<{ id: string; status: "queued" | "apply_queued" }>();
@@ -434,6 +438,10 @@ index d28afa8..c9e2d36 100644
 +      forwardedHeaders.set(REQUEST_ID_HEADER, correlation);
 +      const result = await handle(new Request(request, { headers: forwardedHeaders }), env);
        const pathname = new URL(request.url).pathname;
+       if (result.ok && request.method === "POST" && /^\/api\/(?:v1|terrapod\/v1)\/(?:vcs-poll|vcs-events\/(?:github|gitlab))$/.test(pathname)) {
+         ctx.waitUntil(pollVcs(env).then(() => Promise.all([dispatchRuns(env),publishVcsStatuses(env)]))
+@@ -141,29 +164,28 @@ export default {
+       }
        if (result.ok && request.method === "POST" && pathname.includes("/commit/") &&
            pathname.startsWith("/internal/transfers/")) {
 -        ctx.waitUntil(relay(env).catch(() => console.error(JSON.stringify({ event: "outbox.relay_failed" }))));
@@ -470,20 +478,20 @@ index d28afa8..c9e2d36 100644
      }
    },
    async scheduled(_controller, env) {
-@@ -173,16 +195,27 @@ export default {
+@@ -184,16 +206,27 @@ export default {
        return;
      }
      for (const message of batch.messages) {
 +      const queueFields = {
-+        event_id: /^sv-[a-f0-9-]{36}$/.test(message.body.id) ? message.body.id : undefined,
-+        request_id: normalizedRequestId(message.body.request_id ?? null),
++        event_id: typeof message.body?.id === "string" && /^sv-[a-f0-9-]{36}$/.test(message.body.id) ? message.body.id : undefined,
++        request_id: typeof message.body?.request_id === "string" ? normalizedRequestId(message.body.request_id) : undefined,
 +        queue_delay_ms: message.timestamp ? Math.max(0, Date.now() - message.timestamp.getTime()) : undefined,
 +        delivery_attempt: message.attempts,
 +      };
        try {
          const response = await env.STATE_EVENTS.getByName(message.body.workspace_id).fetch("https://events/event", {
            method: "POST",
-+          headers: normalizedRequestId(message.body.request_id ?? null) ? { [REQUEST_ID_HEADER]: normalizedRequestId(message.body.request_id ?? null)! } : undefined,
++          headers: queueFields.request_id ? { [REQUEST_ID_HEADER]: queueFields.request_id } : undefined,
            body: JSON.stringify(message.body),
          });
          if (!response.ok) throw new Error("State event rejected");
@@ -581,22 +589,23 @@ index d5c4bc5..c2aa995 100644
    const result = await env.DB.prepare("UPDATE run_attempts SET log_key = ?, log_sha256 = ?" +
      " WHERE run_id = ? AND phase = ? AND nonce = ? AND (log_key IS NULL OR log_sha256 = ?)" +
 diff --git a/cloudflare-poc/src/runs.ts b/cloudflare-poc/src/runs.ts
-index 7811e0a..53a2f7f 100644
+index 5d04647..eeedb66 100644
 --- a/cloudflare-poc/src/runs.ts
 +++ b/cloudflare-poc/src/runs.ts
-@@ -1,9 +1,11 @@
+@@ -1,3 +1,4 @@
 +import { attemptFields, logEvent } from "./observability";
+ import { isVcsWorkspace, vcsEnabled, type VcsEnv } from "./vcs";
  import { createHash, createHmac } from "node:crypto";
  import { body, hash, HttpError, json, now, record, requireBearer, string } from "./http";
- import { uploadRunLog } from "./run-logs";
+@@ -5,6 +6,7 @@ import { uploadRunLog } from "./run-logs";
  import { plaintext } from "./envelope";
  
- interface RunEnv {
+ interface RunEnv extends VcsEnv {
 +  TP_TELEMETRY_DISABLED?: string;
    DB: D1Database;
    ARTIFACTS: R2Bucket;
    RUNNER_TOKEN: string;
-@@ -194,11 +196,12 @@ export async function changeRun(request: Request, env: RunEnv, run: Run, action:
+@@ -211,11 +213,12 @@ export async function changeRun(request: Request, env: RunEnv, run: Run, action:
  }
  
  export async function expireRuns(env: RunEnv): Promise<void> {
@@ -610,7 +619,7 @@ index 7811e0a..53a2f7f 100644
  }
  
  /** Reconcile automatic approvals after plan commit or a controller restart. */
-@@ -286,8 +289,8 @@ export async function claimAttempt(env: RunEnv, owner: string, assignedRun: stri
+@@ -305,8 +308,8 @@ export async function claimAttempt(env: RunEnv, owner: string, assignedRun: stri
    ).bind(hash(token).toString("hex"), now() + leaseSeconds, owner, nonce, now(), pool, owner, owner, listenerFingerprint, listenerFingerprint, listenerFingerprint, owner, owner,
      ...(env.PRIMARY_PRIVATE_RUNNER === "true" ? [owner, owner] : []),
      assignedRun, assignedRun, queuedState, queuedState).first<Run>();
@@ -652,7 +661,7 @@ index 809988d..c53001a 100644
    // candidates discoverable without exposing or deleting committed receipts.
    await env.DB.prepare("INSERT INTO upstream_artifact_uploads (object_key,run_id,phase,nonce,expires_at,status)" +
 diff --git a/cloudflare-poc/test/control.test.mjs b/cloudflare-poc/test/control.test.mjs
-index 7db348d..50c81be 100644
+index 3a2e545..38b2d34 100644
 --- a/cloudflare-poc/test/control.test.mjs
 +++ b/cloudflare-poc/test/control.test.mjs
 @@ -86,6 +86,7 @@ before(async () => {
@@ -777,6 +786,42 @@ index 0000000..213be7b
 +    assert.deepEqual(calls, [{ event: "enabled", outcome: "ok" }]);
 +    telemetry.spanAttributes({ tracing: { getActiveSpan() { throw Error("must not be called"); } } }, {}, "true");
 +  } finally { console.log = original; }
++});
+diff --git a/cloudflare-poc/test/outbox-queue.test.mjs b/cloudflare-poc/test/outbox-queue.test.mjs
+new file mode 100644
+index 0000000..492a457
+--- /dev/null
++++ b/cloudflare-poc/test/outbox-queue.test.mjs
+@@ -0,0 +1,30 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { build } from "esbuild";
++
++const bundled = await build({
++  entryPoints: [new URL("../src/index.ts", import.meta.url).pathname], bundle: true,
++  platform: "node", format: "esm", write: false,
++  plugins: [{ name: "workers-stub", setup(build) {
++    build.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "workers", namespace: "stub" }));
++    build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "export class DurableObject {}\nexport const tracing = {};", loader: "js" }));
++  } }],
++});
++const { default: worker } = await import("data:text/javascript;base64," + Buffer.from(bundled.outputFiles[0].text).toString("base64"));
++
++test("a null queue body retries without preventing the next event from being delivered", async () => {
++  const calls = [];
++  const valid = { id: "sv-00000000-0000-0000-0000-000000000001", workspace_id: "ws-1", request_id: 42 };
++  const message = (body, name) => ({ body, attempts: 1, timestamp: new Date(),
++    ack: () => calls.push(name + ":ack"), retry: () => calls.push(name + ":retry") });
++  const env = {
++    TP_TELEMETRY_DISABLED: "true",
++    STATE_EVENTS: { getByName(name) { calls.push("object:" + name); return { async fetch(_url, init) {
++      calls.push("fetch:" + JSON.parse(init.body).id); assert.equal(init.headers, undefined);
++      return new Response(null, { status: 204 });
++    } }; } },
++    DB: { prepare() { return { bind(_timestamp, id) { return { async run() { calls.push("write:" + id); } }; } }; } },
++  };
++  await worker.queue({ messages: [message(null, "bad"), message(valid, "good")] }, env);
++  assert.deepEqual(calls, ["bad:retry", "object:ws-1", "fetch:" + valid.id, "write:" + valid.id, "good:ack"]);
 +});
 diff --git a/cloudflare-poc/transfer/configuration.go b/cloudflare-poc/transfer/configuration.go
 index 35350fc..a92ff9d 100644
