@@ -15,6 +15,19 @@ index 881fc51..a4d416e 100644
        FIXTURE_HTTP_TRANSFERS: bindings.text("true"),
        LOCAL_STAGING: bindings.text("true"),
        STATE_EVENTS: bindings.durableObject({ worker: control, exportName: "StateEvents" }),
+diff --git a/cloudflare-poc/compute/cloudflare.config.ts b/cloudflare-poc/compute/cloudflare.config.ts
+index e5db0dc..adf0605 100644
+--- a/cloudflare-poc/compute/cloudflare.config.ts
++++ b/cloudflare-poc/compute/cloudflare.config.ts
+@@ -14,7 +14,7 @@ const runner = defineContainer({
+   name: prefix + "-runner",
+   image: { dockerfile: "../runner/Dockerfile" },
+   instanceType: "standard-1",
+-  maxInstances: 1,
++  maxInstances: prefix.startsWith("terrapod-obs-") ? 2 : 1,
+ });
+ 
+ return {
 diff --git a/cloudflare-poc/deploy/fixture-config.ts b/cloudflare-poc/deploy/fixture-config.ts
 index aa92faf..f194e55 100644
 --- a/cloudflare-poc/deploy/fixture-config.ts
@@ -241,11 +254,11 @@ index ea304ee..21cf169 100644
    },
  } satisfies ExportedHandler<ComputeEnv>;
 diff --git a/cloudflare-poc/src/control.ts b/cloudflare-poc/src/control.ts
-index c6db946..3c926e0 100644
+index c6db946..cae509e 100644
 --- a/cloudflare-poc/src/control.ts
 +++ b/cloudflare-poc/src/control.ts
 @@ -1,3 +1,4 @@
-+import { logEvent, normalizedRequestId } from "./observability";
++import { attemptFields, logEvent, normalizedRequestId, REQUEST_ID_HEADER } from "./observability";
  import { createHmac } from "node:crypto";
  import { AwsClient } from "aws4fetch";
  import { encryptedSize, plaintext } from "./envelope";
@@ -262,31 +275,62 @@ index c6db946..3c926e0 100644
    MAINTENANCE_MODE?: string;
    COMPUTE?: Fetcher;
    OPERATOR_GATEWAY?: Fetcher;
-@@ -358,6 +362,7 @@ async function reserve(request: Request, env: ControlEnv, ws: Workspace, who: Ac
+@@ -93,6 +97,7 @@ interface StateVersion {
+   id: string;
+   workspace_id: string;
+   actor: string;
++  recovery_reason?: string | null;
+   fence: number;
+   serial: number;
+   lineage: string;
+@@ -358,6 +363,9 @@ async function reserve(request: Request, env: ControlEnv, ws: Workspace, who: Ac
    ).bind(key, who.id, serial, lineage, md5, created + grantTTL, created, who.identityTokenHash ?? null, who.runnerLeaseHash ?? null, who.runnerLeaseNonce ?? null, ws.id, who.id, ws.fence, ws.latest_version,
      ...(who.grants ? [who.id, who.identityTokenHash] : []), ...(who.run ? [who.runnerLeaseHash, who.runnerLeaseNonce] : [])).first<StateVersion>();
    if (!reservation) throw new HttpError(409, "Workspace lock or current state changed");
-+  logEvent("state.reserve", { request_id: normalizedRequestId(request.headers.get("X-Terrapod-Request-ID")), outcome: "reserved" }, env.TP_TELEMETRY_DISABLED);
++  logEvent("state.reserve", { request_id: normalizedRequestId(request.headers.get(REQUEST_ID_HEADER)),
++    event_id: reservation.id, ...attemptFields(who.run ? who.id.slice(4) : undefined, "apply"),
++    outcome: "reserved" }, env.TP_TELEMETRY_DISABLED);
    return json({ data: stateResource(request, env, reservation, true) }, 201);
  }
  
-@@ -464,6 +469,7 @@ async function startTransfer(request: Request, env: ControlEnv, sv: StateVersion
+@@ -464,13 +472,16 @@ async function startTransfer(request: Request, env: ControlEnv, sv: StateVersion
    const uploadURL = await storageGrant(request, env, sv, transfer);
    await env.DB.prepare("INSERT INTO transfers (id, version_id, wrapped_key, expires_at) VALUES (?, ?, ?, ?)")
      .bind(transferID, sv.id, wrapped, expiry).run();
-+  logEvent("transfer.reserve", { request_id: normalizedRequestId(request.headers.get("X-Terrapod-Request-ID")), transfer_id: transferID, outcome: "reserved" }, env.TP_TELEMETRY_DISABLED);
++  logEvent("transfer.reserve", { request_id: normalizedRequestId(request.headers.get(REQUEST_ID_HEADER)),
++    event_id: sv.id, transfer_id: transferID, ...attemptFields(sv.actor.startsWith("run:") ? sv.actor.slice(4) : undefined, "apply"),
++    outcome: "reserved" }, env.TP_TELEMETRY_DISABLED);
    return Response.json({
      transferId: transferID, key, uploadURL, local: env.LOCAL_STAGING === "true",
      maxBytes: maxState, expectedMD5: sv.md5, lineage: sv.lineage, serial: sv.serial,
-@@ -525,6 +531,7 @@ async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Trans
+   });
+ }
+ 
+-async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Transfer, input: Record<string, unknown>): Promise<Response> {
++async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Transfer, input: Record<string, unknown>, requestID?: string): Promise<Response> {
+   const size = integer(input.size, 1, maxState, "state size");
+   const md5 = string(input.md5, md5Pattern, "state digest");
+   const sha256 = string(input.sha256, shaPattern, "state SHA-256");
+@@ -525,6 +536,9 @@ async function finishTransfer(env: ControlEnv, sv: StateVersion, transfer: Trans
      }
      throw new HttpError(409, "Workspace lock, lineage, or state version advanced");
    }
-+  logEvent("transfer.commit", { transfer_id: transfer.id, outcome: "committed" }, env.TP_TELEMETRY_DISABLED);
++  logEvent("transfer.commit", { request_id: requestID, event_id: sv.id, transfer_id: transfer.id,
++    ...attemptFields(sv.actor.startsWith("run:") ? sv.actor.slice(4) : undefined, "apply"),
++    outcome: sv.recovery_reason ? "recovered" : "committed" }, env.TP_TELEMETRY_DISABLED);
    return new Response(null, { status: 200 });
  }
  
-@@ -1010,7 +1017,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
+@@ -547,7 +561,7 @@ async function transferRoutes(request: Request, env: ControlEnv, pathname: strin
+   if (!transferID || !uploadID.test(transferID)) throw new HttpError(404, "Not found");
+   const transfer = await getTransfer(env, transferID, sv.id);
+   if (request.method === "POST" && action === "commit") {
+-    return finishTransfer(env, sv, transfer, await body(request));
++    return finishTransfer(env, sv, transfer, await body(request), normalizedRequestId(request.headers.get(REQUEST_ID_HEADER)));
+   }
+   if (request.method === "PUT" && action === "stage" && env.LOCAL_STAGING === "true") {
+     if (transfer.expires_at <= now()) throw new HttpError(403, "Upload expired");
+@@ -1010,7 +1024,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
      const localFixture = Boolean(env.OPERATOR_GATEWAY);
      if (!localFixture && !env.COMPUTE) throw new HttpError(503, "State gateway unavailable");
      const forwarded = new Request(localFixture ? target : new URL(pathname, "https://compute"), {
@@ -606,6 +650,28 @@ index 809988d..c53001a 100644
    // The journal exists before the object write, making crash-after-write
    // candidates discoverable without exposing or deleting committed receipts.
    await env.DB.prepare("INSERT INTO upstream_artifact_uploads (object_key,run_id,phase,nonce,expires_at,status)" +
+diff --git a/cloudflare-poc/test/control.test.mjs b/cloudflare-poc/test/control.test.mjs
+index 7db348d..50c81be 100644
+--- a/cloudflare-poc/test/control.test.mjs
++++ b/cloudflare-poc/test/control.test.mjs
+@@ -86,6 +86,7 @@ before(async () => {
+       bindings: {
+         ADMIN_TOKEN: admin, TRANSFER_TOKEN: gatewayToken, RUNNER_TOKEN: runnerToken,
+         GRANT_SIGNING_KEY: grantKey,
++        TP_TELEMETRY_DISABLED: process.env.TP_TEST_DISABLE_TELEMETRY ?? "false",
+         TRANSFER_URL: transfer, PUBLIC_URL: proxyOrigin, LOCAL_STAGING: "true", OPERATOR_STATE_GATEWAY_ENABLED: "true",
+       },
+       d1Databases: { DB: "control-db" },
+@@ -1362,6 +1363,9 @@ test("managed execution applies the reviewed native OpenTofu plan and commits th
+     serial: restored.serial, lineage: restored.lineage, md5: createHash("md5").update(compact).digest("hex"),
+   }), 201);
+   assert.equal((await upload(recovery, compact)).status, 200);
++  assert.equal((await db.prepare("SELECT action FROM audit WHERE id=?").bind(recovery.id).first()).action, "state.recovered");
++  assert.equal((await db.prepare("SELECT count(*) AS count FROM run_attempts WHERE run_id=? AND phase='apply'").bind(admitted.id).first()).count, 1);
++  assert.equal((await db.prepare("SELECT count(*) AS count FROM state_versions WHERE workspace_id=? AND committed_at IS NOT NULL").bind(workspace).first()).count, 2);
+ 
+   const unchanged = await admit();
+   await launch();
 diff --git a/cloudflare-poc/test/fixture-profile.test.mjs b/cloudflare-poc/test/fixture-profile.test.mjs
 index 5562143..b2e9c55 100644
 --- a/cloudflare-poc/test/fixture-profile.test.mjs
