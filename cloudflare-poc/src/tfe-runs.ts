@@ -2,7 +2,7 @@ import { resolveVcsConfiguration, runVcsMetadata } from "./vcs";
 import { createHmac } from "node:crypto";
 import { plaintext } from "./envelope";
 import { body, equalSecret, HttpError, json, now, record, string } from "./http";
-import { admitConfiguredRun, changeRun, runByID, type Run } from "./runs";
+import { admitConfiguredRun, changeRun, configureColumns, configureJoin, managedRunStatus, runByID, type Run } from "./runs";
 import { runEvents } from "./run-events";
 import type { ControlEnv } from "./control";
 
@@ -15,6 +15,10 @@ const phaseID = /^(plan|apply)-([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-
 
 function runStatus(run: TfeRun): string {
   if (run.discarded) return "discarded";
+  const managedStatus = managedRunStatus(run);
+  if (managedStatus === "configuring") return "applying";
+  if (managedStatus === "failed") return "errored";
+  if (managedStatus === "cancelled") return "canceled";
   if (run.status === "applied" && (run.plan_only === 1 || (run.configuration_version_id && run.has_changes === 0))) return "planned_and_finished";
   if (run.status === "apply_queued") return "confirmed";
   if (run.status === "failed" || run.status === "state_diverged") return "errored";
@@ -32,7 +36,9 @@ function phaseStatus(run: Run, phase: "plan" | "apply"): string {
   }
   if (["queued", "planning", "planned"].includes(run.status)) return "unreachable";
   if (run.status === "apply_queued") return "pending";
-  if (run.status === "applying") return "running";
+  if (runStatus(run) === "applying") return "running";
+  if (run.configure_status === "failed") return "errored";
+  if (run.configure_status === "cancelled") return "canceled";
   if (run.status === "applied") return runStatus(run) === "planned_and_finished" ? "unreachable" : "finished";
   if (run.status === "cancelled") return "canceled";
   return run.status === "state_diverged" ? "errored" : "unreachable";
@@ -86,9 +92,12 @@ export async function listWorkspaceRuns(request: Request, env: ControlEnv, works
   const size = requestedSize < 1 ? 20 : Math.min(requestedSize, 100);
   const page = Math.max(1, requestedPage);
   const offset = Math.min((page - 1) * size, Number.MAX_SAFE_INTEGER);
+  const configureEnabled = env.CONFIGURE_ENABLED === "true";
   const [counts, selected] = await env.DB.batch([
     env.DB.prepare("SELECT count(*) AS total FROM managed_runs WHERE workspace_id=?").bind(workspaceID),
-    env.DB.prepare("SELECT * FROM managed_runs WHERE workspace_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?").bind(workspaceID,size,offset),
+    env.DB.prepare("SELECT r.*" + (configureEnabled ? ", " + configureColumns : "") +
+      " FROM managed_runs r" + (configureEnabled ? configureJoin : "") +
+      " WHERE r.workspace_id=? ORDER BY r.created_at DESC,r.id DESC LIMIT ? OFFSET ?").bind(workspaceID,size,offset),
   ]);
   const total = (counts.results[0] as {total:number}).total;
   const data = await Promise.all((selected.results as unknown as TfeRun[]).map(async run => (await runDocument(env, run, authorize)).data));
@@ -121,56 +130,99 @@ export async function tfeLogRoute(request: Request, env: ControlEnv, path: strin
     .bind(id, match[2]).first<{ log_key: string | null; log_transfer_id: string | null; log_plain_size: number | null }>();
   const object = receipt?.log_key ? await env.ARTIFACTS.head(receipt.log_key) : null;
   const run = await runByID(env, id);
-  const finished = match[2] === "plan" ? !["queued", "planning"].includes(run.status) :
-    ["applied", "failed", "cancelled", "state_diverged"].includes(run.status);
+  const configure = match[2] === "apply" ? run.configure_id : null;
+  let finished = match[2] === "plan" ? !["queued", "planning"].includes(run.status) :
+    ["applied", "failed", "cancelled", "state_diverged"].includes(managedRunStatus(run));
+  const segments: { key: string; size: number; transferID?: string }[] = [];
+  if (object && receipt?.log_key) {
+    const size = receipt.log_transfer_id ? receipt.log_plain_size : object.size;
+    if (!size || !Number.isSafeInteger(size)) throw new HttpError(503, "Log metadata is unavailable");
+    segments.push({ key: receipt.log_key, size, transferID: receipt.log_transfer_id ?? undefined });
+  }
+  if (configure) {
+    // Wait for the apply prefix before exposing configure bytes. The final
+    // apply log can arrive after handoff and valid clients reuse byte offsets.
+    const applyPending = !object && Boolean(await env.DB.prepare(
+      "SELECT 1 FROM run_attempts WHERE run_id=? AND phase='apply' AND artifact_token_expires>unixepoch()",
+    ).bind(id).first());
+    finished = finished && !applyPending;
+    if (!applyPending) {
+      const configureLog = await env.DB.prepare(
+        "SELECT x.object_key, x.size FROM configure_artifacts x JOIN configure_attempts a ON a.id=x.attempt_id" +
+        " WHERE a.run_id=? AND x.kind='log' ORDER BY a.created_at DESC LIMIT 1",
+      ).bind(configure).first<{ object_key: string; size: number }>();
+      if (configureLog?.size) segments.push({ key: configureLog.object_key, size: configureLog.size });
+    }
+  }
   const offset = Number(url.searchParams.get("offset") ?? "0");
   const limit = Number(url.searchParams.get("limit") ?? "0");
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 0) {
     throw new HttpError(422, "Invalid log offset or limit");
   }
   const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "private, no-store" };
-  if (!object) {
+  if (!segments.length) {
     const empty = finished ? new Uint8Array([2, 3]) : new Uint8Array();
     return new Response(empty.slice(offset, limit ? offset + limit : undefined), { headers });
   }
-  const encrypted = Boolean(receipt?.log_transfer_id);
-  const size = encrypted ? receipt?.log_plain_size : object.size;
-  if (!size || !Number.isSafeInteger(size)) throw new HttpError(503, "Log metadata is unavailable");
-  // go-tfe counts the STX and ETX markers in its next request offset. Treat
-  // the response as a slice of STX + log bytes + (when finished) ETX.
-  const start = offset === 0;
-  const contentOffset = Math.max(0, offset - 1);
-  const budget = limit ? limit - Number(start) : Number.MAX_SAFE_INTEGER;
-  const available = Math.max(0, size - contentOffset);
-  const count = Math.min(budget, available);
-  const endPosition = size + 1;
-  const end = finished && offset <= endPosition && (!limit || endPosition < offset + limit);
-  const stored = count > 0 && receipt?.log_key ? await env.ARTIFACTS.get(receipt.log_key,
-    encrypted ? undefined : {range: {offset: contentOffset, length: count}}) : null;
-  if (count > 0 && !stored) throw new HttpError(503, "Log content is unavailable");
-  let stream = stored?.body;
-  if (encrypted && stream && receipt?.log_transfer_id) {
-    const transfer=await env.DB.prepare("SELECT wrapped_key FROM upstream_artifact_transfers WHERE id=? AND run_id=? AND committed_at IS NOT NULL")
-      .bind(receipt.log_transfer_id,id).first<{wrapped_key:string}>();
-    if (!transfer) {await stream.cancel(); throw new HttpError(503,"Log key is unavailable");}
-    const response=await env.BROKER.fetch("https://broker/unwrap",{method:"POST",body:JSON.stringify({context:receipt.log_transfer_id,wrapped:transfer.wrapped_key})});
-    if (!response.ok) {await stream.cancel();throw new HttpError(503,"Log key broker unavailable");}
-    const key=await response.json<{key:string}>();
-    stream=plaintext(stream,key.key,size);
+  // go-tfe counts STX and ETX in the next offset. Use a single pair for
+  // the concatenated byte stream, and issue a separate range on each object.
+  const size = segments.reduce((total, segment) => total + segment.size, 0);
+  let prefix = offset === 0;
+  let suffix = finished && offset <= size + 1 && (!limit || size + 1 < offset + limit);
+  let skip = Math.max(0, offset - 1), budget = limit ? limit - Number(prefix) : Number.MAX_SAFE_INTEGER;
+  const ranges: { segment: typeof segments[number]; offset: number; count: number }[] = [];
+  for (const segment of segments) {
+    if (skip >= segment.size) { skip -= segment.size; continue; }
+    if (budget === 0) break;
+    const count = Math.min(budget, segment.size - skip);
+    ranges.push({ segment, offset: skip, count });
+    budget -= count;
+    skip = 0;
   }
-  const reader = stream?.getReader();
-  let prefix = start, suffix = end, skip = encrypted ? contentOffset : 0, remaining = count;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let remaining = 0;
+  async function openNextRange(): Promise<void> {
+    const { segment, count, offset: rangeOffset } = ranges.shift()!;
+    const stored = await env.ARTIFACTS.get(segment.key,
+      segment.transferID ? undefined : { range: { offset: rangeOffset, length: count } });
+    if (!stored) throw new HttpError(503, "Log content is unavailable");
+    let stream = stored.body;
+    if (segment.transferID) {
+      const transfer = await env.DB.prepare(
+        "SELECT wrapped_key FROM upstream_artifact_transfers WHERE id=? AND run_id=? AND committed_at IS NOT NULL",
+      ).bind(segment.transferID, id).first<{ wrapped_key: string }>();
+      if (!transfer) { await stream.cancel(); throw new HttpError(503, "Log key is unavailable"); }
+      const response = await env.BROKER.fetch("https://broker/unwrap", {
+        method: "POST", body: JSON.stringify({ context: segment.transferID, wrapped: transfer.wrapped_key }),
+      });
+      if (!response.ok) { await stream.cancel(); throw new HttpError(503, "Log key broker unavailable"); }
+      const key = await response.json<{ key: string }>();
+      stream = plaintext(stream, key.key, segment.size);
+    }
+    reader = stream.getReader();
+    skip = segment.transferID ? rangeOffset : 0;
+    remaining = count;
+  }
+  // Open the first selected range before returning headers so missing content
+  // or a failed key broker is still reported as an HTTP error.
+  if (ranges.length) await openNextRange();
   const framed = new ReadableStream<Uint8Array>({
     async pull(controller) {
       if (prefix) { prefix = false; controller.enqueue(new Uint8Array([2])); return; }
-      if (reader && remaining > 0) {
+      if (!reader && ranges.length) await openNextRange();
+      if (reader) {
         for (;;) {
           const next = await reader.read();
-          if (next.done) { controller.error(new Error("Truncated log content")); return; }
-          if (skip >= next.value.byteLength) {skip -= next.value.byteLength;continue;}
-          const chunk=next.value.subarray(skip,Math.min(next.value.byteLength,skip+remaining));
-          skip=0;remaining-=chunk.byteLength;controller.enqueue(chunk);
-          if (!remaining) await reader.cancel();
+          if (next.done) throw new Error("Truncated log content");
+          if (skip >= next.value.byteLength) { skip -= next.value.byteLength; continue; }
+          const chunk = next.value.subarray(skip, Math.min(next.value.byteLength, skip + remaining));
+          skip = 0;
+          remaining -= chunk.byteLength;
+          controller.enqueue(chunk);
+          if (remaining === 0) {
+            await reader.cancel();
+            reader = undefined;
+          }
           return;
         }
       }

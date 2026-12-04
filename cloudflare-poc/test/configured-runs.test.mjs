@@ -180,3 +180,17 @@ test("deleted workspaces hide their runs and reject later claims", async () => {
   assert.equal(await claimAttempt(env, "hosted", admitted.id, "queued"), null);
   sqlite.close();
 });
+
+test("VCS-linked plan admission retains configure override parameter ordering", async () => {
+  const { sqlite, env, cv } = await fixture();
+  env.CONFIGURE_ENABLED = "true";
+  env.VCS_FIXTURE = {};
+  env.VCS_FIXTURE_KEY = "fixture";
+  sqlite.exec("INSERT INTO vcs_workspace_bindings (workspace_id, connection_id, repository, repo_url, revision) VALUES ('ws-one', 'vcs-test', 'owner/repo', 'https://example.test/owner/repo', 'revision')");
+  const response = await admitConfiguredRun(request(cv, { "plan-only": true, "configure-after-apply": false }), env, "ws-one", "bootstrap-admin");
+  assert.equal(response.status, 201);
+  const row = sqlite.prepare("SELECT plan_only, configure_after_apply FROM managed_runs WHERE id=?").get((await response.json()).data.id);
+  assert.equal(row.plan_only, 1);
+  assert.equal(row.configure_after_apply, 0);
+  sqlite.close();
+});

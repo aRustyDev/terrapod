@@ -12,6 +12,7 @@ import { reapUpstreamArtifactUploads } from "./upstream-artifact-cleanup";
 import { reapUpstreamArtifactTransfers } from "./upstream-artifact-transfer";
 import { reapExpiredOperatorReservations } from "./operator-state";
 import { reapListenerRenewalReceipts } from "./listener-enrollment";
+import { expireUnstartedConfigures } from "./configure";
 
 interface WorkspaceListQuery {
   name: string;
@@ -168,6 +169,7 @@ export default {
   },
   async scheduled(_controller, env) {
     if (env.MAINTENANCE_MODE === "true") return;
+    if (env.CONFIGURE_ENABLED === "true") await expireUnstartedConfigures(env);
     await autoConfirmRuns(env);
     if (vcsEnabled(env)) {
       await pollVcs(env);

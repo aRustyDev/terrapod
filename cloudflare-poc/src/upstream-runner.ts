@@ -216,6 +216,7 @@ export async function upstreamPostResultArtifact(request: Request, env: ControlE
       ` WHERE r.id=run_attempts.run_id AND run_attempts.artifact_token_hash=? AND run_attempts.artifact_token_expires>unixepoch()` +
       ` AND r.status IN (${allowed.map(() => "?").join(",")}) AND w.deleted_at IS NULL` +
       ` AND ((r.lease_nonce=run_attempts.nonce AND r.lease_hash=run_attempts.artifact_token_hash AND r.lease_expires>unixepoch())` +
+      (env.CONFIGURE_ENABLED === "true" ? ` OR (run_attempts.phase='apply' AND r.status='applied' AND run_attempts.apply_retired_at > unixepoch()-120)` : "") +
       ` OR (run_attempts.phase='plan' AND r.status<>'planning' AND run_attempts.upstream_has_changes IS NOT NULL` +
       ` AND ((r.plan_digest IS NOT NULL AND r.plan_digest=run_attempts.upstream_plan_digest)` +
       ` OR (r.plan_only=1 AND r.status='applied' AND r.has_changes=run_attempts.upstream_has_changes))))) RETURNING ${slot}_key AS object_key`)
