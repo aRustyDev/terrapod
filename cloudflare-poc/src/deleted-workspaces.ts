@@ -25,11 +25,11 @@ export async function deleteWorkspace(env: ControlEnv, workspaceID: string, acto
 type MarkerRow = {
   workspace_id: string; original_name: string; deleted_at: number; deleted_by: string;
   restored_workspace_id: string | null; restored_at: number | null; restored_by: string | null; restored_ids: string;
-  execution_mode: string; working_directory: string; last_serial: number | null; lineage: string | null;
+  execution_mode: string; working_directory: string; engine_version: string; last_serial: number | null; lineage: string | null;
   state_versions_available: number;
 };
 
-const markerQuery = "SELECT d.*, w.execution_mode, w.working_directory," +
+const markerQuery = "SELECT d.*, w.execution_mode, w.working_directory, w.engine_version," +
   " (SELECT s.serial FROM state_versions s WHERE s.workspace_id=d.workspace_id AND s.committed_at IS NOT NULL ORDER BY s.serial DESC LIMIT 1) AS last_serial," +
   " (SELECT s.lineage FROM state_versions s WHERE s.workspace_id=d.workspace_id AND s.committed_at IS NOT NULL ORDER BY s.serial DESC LIMIT 1) AS lineage," +
   " (SELECT count(*) FROM state_versions s WHERE s.workspace_id=d.workspace_id AND s.committed_at IS NOT NULL AND s.deleted_at IS NULL) AS state_versions_available," +
@@ -46,7 +46,7 @@ function markerResource(m: MarkerRow) {
     "state-versions-available": m.state_versions_available,
     "age-days": Math.round((now() - m.deleted_at) / 86400 * 100) / 100,
     "restorable-until": new Date((m.deleted_at + retentionSeconds) * 1000).toISOString(),
-    settings: { execution_mode: m.execution_mode, working_directory: m.working_directory },
+    settings: { execution_mode: m.execution_mode, working_directory: m.working_directory, engine_version: m.engine_version },
     "variable-names": [], "restored-to": JSON.parse(m.restored_ids),
     "restored-at": m.restored_at === null ? null : new Date(m.restored_at * 1000).toISOString(),
     "restored-by": m.restored_by,
@@ -117,12 +117,12 @@ export async function restoreWorkspace(request: Request, env: ControlEnv, worksp
   const force = Boolean(attrs.force);
   const requested = attrs.name === undefined ? undefined :
     string(attrs.name, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,89}$/, "workspace name");
-  const marker = await env.DB.prepare("SELECT d.*, w.latest_version, w.execution_mode, w.working_directory" +
+  const marker = await env.DB.prepare("SELECT d.*, w.latest_version, w.execution_mode, w.working_directory, w.engine_version" +
     " FROM deleted_workspaces d JOIN workspaces w ON w.id = d.workspace_id" +
     " WHERE d.workspace_id = ? AND d.deleted_at > ? AND w.deleted_at IS NOT NULL")
     .bind(workspaceID, now() - retentionSeconds).first<{
       original_name: string; restored_workspace_id: string | null; latest_version: string | null;
-      execution_mode: string; working_directory: string;
+      execution_mode: string; working_directory: string; engine_version: string;
     }>();
   if (!marker) throw new HttpError(404, "Deleted workspace not found");
   if (marker.restored_workspace_id && !force) throw new HttpError(409, "Workspace has already been restored");
@@ -154,12 +154,12 @@ export async function restoreWorkspace(request: Request, env: ControlEnv, worksp
   const ids = new Map(source.map(state => [state.id, "sv-" + crypto.randomUUID()]));
   const sourceCondition = source.length ? " AND (SELECT count(*) FROM state_versions WHERE workspace_id = ?" +
     " AND id IN (" + source.map(() => "?").join(",") + ") AND committed_at IS NOT NULL AND deleted_at IS NULL) = ?" : "";
-  const insert = env.DB.prepare("INSERT INTO workspaces (id, name, execution_mode, working_directory, created_at)" +
-    " SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM deleted_workspaces WHERE workspace_id = ?" +
+  const insert = env.DB.prepare("INSERT INTO workspaces (id, name, execution_mode, working_directory, engine_version, created_at)" +
+    " SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM deleted_workspaces WHERE workspace_id = ?" +
     " AND (? = 1 OR restored_workspace_id IS NULL) AND deleted_at > ?)" +
     " AND NOT EXISTS (SELECT 1 FROM state_versions s JOIN state_object_deletion_claims c ON c.object_key = s.object_key" +
     " WHERE s.workspace_id = ? AND s.deleted_at IS NULL)" + sourceCondition +
-    " ON CONFLICT(name) DO NOTHING RETURNING id").bind(newID, name, marker.execution_mode, marker.working_directory,
+    " ON CONFLICT(name) DO NOTHING RETURNING id").bind(newID, name, marker.execution_mode, marker.working_directory, marker.engine_version,
       now(), workspaceID, force ? 1 : 0, now() - retentionSeconds, workspaceID,
       ...(source.length ? [workspaceID, ...source.map(state => state.id), source.length] : []));
   const statements = [insert];

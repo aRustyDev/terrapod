@@ -110,7 +110,7 @@ before(async () => {
   control = (await pool.ready).origin;
   db = await pool.getD1Database("DB");
   storage = await pool.getR2Bucket("STATE");
-  for (const file of ["0001_control.sql", "0002_managed_runs.sql", "0003_secret_versions.sql", "0004_runner_pools.sql", "0005_workspace_list_revision.sql", "0006_workspace_lock_metadata.sql", "0007_configuration_versions.sql", "0008_listener_enrollment.sql", "0009_workspace_state.sql", "0010_identity.sql", "0011_tfe_runs.sql", "0012_configured_runs.sql", "0013_run_attempt_logs.sql", "0014_run_pool_eligibility.sql", "0015_configuration_identity_fence.sql", "0016_saved_plans.sql", "0017_pool_list_revision.sql", "0018_deleted_workspaces.sql", "0019_operator_state.sql", "0020_run_events.sql", "0021_configuration_transfers.sql", "0023_auto_apply.sql", "0024_upstream_runner.sql", "0025_restore_history.sql", "0026_operator_receipts.sql", "0027_state_lease_fence.sql", "0028_upstream_artifact_uploads.sql", "0029_unchanged_state.sql", "0030_upstream_artifact_transfers.sql", "0031_rollback_receipts.sql"]) {
+  for (const file of ["0001_control.sql", "0002_managed_runs.sql", "0003_secret_versions.sql", "0004_runner_pools.sql", "0005_workspace_list_revision.sql", "0006_workspace_lock_metadata.sql", "0007_configuration_versions.sql", "0008_listener_enrollment.sql", "0009_workspace_state.sql", "0010_identity.sql", "0011_tfe_runs.sql", "0012_configured_runs.sql", "0013_run_attempt_logs.sql", "0014_run_pool_eligibility.sql", "0015_configuration_identity_fence.sql", "0016_saved_plans.sql", "0017_pool_list_revision.sql", "0018_deleted_workspaces.sql", "0019_operator_state.sql", "0020_run_events.sql", "0021_configuration_transfers.sql", "0023_auto_apply.sql", "0024_upstream_runner.sql", "0025_restore_history.sql", "0026_operator_receipts.sql", "0027_state_lease_fence.sql", "0028_upstream_artifact_uploads.sql", "0029_unchanged_state.sql", "0030_upstream_artifact_transfers.sql", "0031_rollback_receipts.sql", "0034_workspace_engine_version.sql"]) {
     const schema = await readFile(new URL("migrations/" + file, repo), "utf8");
     for (const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) {
       await db.prepare(statement.trim()).run();
@@ -216,6 +216,41 @@ async function newWorkspace(name, mode) {
     { data: { attributes: { name, ...(mode ? { "execution-mode": mode } : {}) } } });
   return (await attributes(response, 201)).id;
 }
+
+test("migration workspace metadata is preserved and unsupported settings fail", async () => {
+  const path = "/api/v1/organizations/default/workspaces";
+  const post = attrs => request(path, "POST", { data: { attributes: attrs } });
+  const ws = await attributes(await post({name: "migration-metadata", "execution-mode": "local", "engine-version": "1.12.4", "auto-apply-mode": "never", labels: {}}), 201);
+  assert.equal(ws.attributes["engine-version"], "1.12.4");
+  const read = await attributes(await request("/api/v1/workspaces/" + ws.id), 200);
+  assert.equal(read.attributes["terraform-version"], "1.12.4");
+  for (const extra of [{labels: {team: "x"}}, {"auto-apply-mode": "always"}, {"execution-mode": "remote", "engine-version": "1.12.4"}, {"engine-version": "1.2.3", "terraform-version": "1.2.4"}]) {
+    assert.equal((await post({name: "unsupported-migration", ...extra})).status, 422);
+  }
+  assert.equal((await request("/api/v1/workspaces/" + ws.id, "PATCH", {data: {attributes: {"execution-mode": "remote"}}})).status, 422);
+  assert.equal((await attributes(await request("/api/v1/workspaces/" + ws.id), 200)).attributes["engine-version"], "1.12.4");
+});
+
+test("concurrent workspace patches preserve the mode and version invariant", async () => {
+  const path = "/api/v1/organizations/default/workspaces";
+  const ws = await attributes(await request(path, "POST", {data: {attributes: {name: "patch-race", "execution-mode": "local"}}}), 201);
+  const patch = attrs => request("/api/v1/workspaces/" + ws.id, "PATCH", {data: {attributes: attrs}});
+  assert.equal((await patch({"engine-version": null})).status, 422);
+  assert.equal((await patch({"terraform-version": null})).status, 422);
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await patch({"execution-mode": "local", "engine-version": "latest"})).status, 200);
+    const [pin, remote, unrelated] = await Promise.all([
+      patch({"engine-version": "1.12.4"}), patch({"execution-mode": "remote"}), patch({"working-directory": "example"}),
+    ]);
+    assert.equal(unrelated.status, 200);
+    assert([200, 422].includes(pin.status));
+    assert([200, 422].includes(remote.status));
+    assert(!(pin.status === 200 && remote.status === 200));
+    const current = await attributes(await request("/api/v1/workspaces/" + ws.id), 200);
+    assert(current.attributes["execution-mode"] === "local" || current.attributes["engine-version"] === "latest");
+    if (pin.status === 200) assert.equal(current.attributes["engine-version"], "1.12.4");
+  }
+});
 
 async function workspaceToken(id) {
   return (await attributes(await request("/api/v1/workspaces/" + id + "/tokens", "POST"), 201)).token;
@@ -901,6 +936,7 @@ test("hosted lifecycle fixture exercises workspace and state operations", async 
 test("deleted workspace restores encrypted state without reviving old grants or crossing workspace scope", async () => {
   const source = await newWorkspace("encrypted-restore-source", "local");
   const other = await newWorkspace("encrypted-restore-other", "local");
+  assert.equal((await request("/api/v1/workspaces/" + source, "PATCH", {data: {attributes: {"engine-version": "1.12.4"}}})).status, 200);
   const otherToken = await workspaceToken(other);
   assert.equal((await lock(source)).status, 200);
   const bytes = fixture(0, "restore-lineage", "restore encrypted state");
@@ -918,6 +954,7 @@ test("deleted workspace restores encrypted state without reviving old grants or 
     data: { attributes: { name: "encrypted-restore-target" } },
   }), 201);
   assert.notEqual(restored.id, source);
+  assert.equal((await attributes(await request("/api/v1/workspaces/" + restored.id), 200)).attributes["engine-version"], "1.12.4");
   const version = await current(restored.id);
   assert.notEqual(version.id, published.id);
   const response = await fetch(version.attributes["hosted-state-download-url"]);
