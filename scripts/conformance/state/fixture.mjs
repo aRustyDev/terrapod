@@ -22,7 +22,7 @@ async function reservePort() {
   return port;
 }
 
-export async function startTarget({candidateDir}) {
+export async function startTarget({candidateDir, signal}) {
   const admin = randomBytes(24).toString("hex");
   const gatewayToken = randomBytes(24).toString("hex");
   const runnerToken = randomBytes(24).toString("hex");
@@ -41,7 +41,15 @@ export async function startTarget({candidateDir}) {
     if (closed) return;
     closed = true;
     try {
-      if (gatewayProcess?.exitCode === null && gatewayProcess?.signalCode === null) { gatewayProcess.kill(); await once(gatewayProcess, "exit").catch(() => {}); }
+      if (gatewayProcess?.exitCode === null && gatewayProcess?.signalCode === null) {
+        const exited = once(gatewayProcess, "exit").catch(() => {});
+        gatewayProcess.kill();
+        await Promise.race([exited, delay(3000, undefined, { ref: false })]);
+        if (gatewayProcess.exitCode === null && gatewayProcess.signalCode === null) {
+          gatewayProcess.kill("SIGKILL");
+          await exited;
+        }
+      }
     } finally {
       try { if (proxy?.listening) { proxy.closeAllConnections(); await new Promise(resolve => proxy.close(resolve)); } }
       finally { try { await pool?.dispose(); } finally { await rm(sandbox, {recursive:true, force:true}); } }
@@ -68,6 +76,7 @@ export async function startTarget({candidateDir}) {
       }
     }
     await walk(snapshot);
+    signal?.throwIfAborted();
     const sourceFingerprint="sha256:"+hash.digest("hex");
     async function bundle(entry) {
       const result = await build({entryPoints:[new URL(entry,repo).pathname], bundle:true, format:"esm", target:"es2024", platform:"node", write:false, external:["cloudflare:workers"], nodePaths:[new URL("node_modules",source).pathname]});
@@ -76,6 +85,7 @@ export async function startTarget({candidateDir}) {
     const gatewayPath = join(sandbox, "transfer");
     await run("go", ["build", "-o", gatewayPath, "."], {
       cwd: new URL("transfer", repo),
+      signal, timeout: 180000,
       env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, GOCACHE: join(sandbox, "go-cache"),
         GOENV: "off", GOTOOLCHAIN: "local", GOFLAGS: "-mod=readonly", GOPROXY: "off", GOSUMDB: "off" },
     });
@@ -112,8 +122,10 @@ export async function startTarget({candidateDir}) {
       }],
     }));
     control = (await pool.ready).origin;
+    signal?.throwIfAborted();
     db = await pool.getD1Database("DB");
     for (const file of (await readdir(join(snapshot,"migrations"))).filter(n=>/^\d{4}_.+\.sql$/.test(n)).sort()) {
+      signal?.throwIfAborted();
       const schema = await readFile(new URL("migrations/" + file, repo), "utf8");
       for (const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) {
         await db.prepare(statement.trim()).run();
@@ -146,8 +158,9 @@ export async function startTarget({candidateDir}) {
     });
     gatewayProcess.stderr.pipe(process.stderr);
     for (let i = 0; i < 80; i++) {
+      signal?.throwIfAborted();
       if ((await fetch(transfer + "/healthz", {redirect:"manual", signal:AbortSignal.timeout(2000)}).catch(() => null))?.status === 204) break;
-      await delay(50);
+      await delay(50, undefined, { signal });
     }
     if ((await fetch(transfer + "/healthz", {redirect:"manual", signal:AbortSignal.timeout(2000)}).catch(() => null))?.status !== 204) throw new Error("Transfer gateway did not start");
     return {origin: proxyOrigin, adminToken: admin, transferOrigin: transfer, fingerprint: sourceFingerprint, capabilities: {transfer:true}, close};
