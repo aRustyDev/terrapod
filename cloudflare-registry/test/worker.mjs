@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
+export const workerNodeBanner = { js: "import * as __sigstoreCrypto from 'node:crypto'; import * as __sigstoreUtil from 'node:util'; const require = (name) => name === 'crypto' ? __sigstoreCrypto : name === 'util' ? __sigstoreUtil : (() => { throw new Error('unsupported: ' + name) })();" };
+
 export const credentials = {
   publisher: "fixture-publisher-token",
   reader: "fixture-reader-token",
@@ -26,7 +28,8 @@ export async function workerFixture(options = {}) {
     entryPoints: [fileURLToPath(new URL(options.entry ?? "src/index.ts", project))],
     bundle: true, format: "esm", target: "es2024", platform: "node", write: false,
     external: ["cloudflare:workers"],
-    banner: { js: "import * as __sigstoreCrypto from 'node:crypto'; import * as __sigstoreUtil from 'node:util'; const require = (name) => name === 'crypto' ? __sigstoreCrypto : name === 'util' ? __sigstoreUtil : (() => { throw new Error('unsupported: ' + name) })();" },
+    banner: workerNodeBanner,
+    plugins: options.buildPlugins ?? [],
   });
   const authTokens = Object.fromEntries(Object.entries(credentials).map(([role, token]) =>
     [createHash("sha256").update(token).digest("hex"), fixturePrincipals[role]]));
@@ -49,7 +52,11 @@ export async function workerFixture(options = {}) {
       const sql = await readFile(new URL(file, migrations), "utf8");
       await db.batch(sql.split(";").filter(statement => statement.trim()).map(statement => db.prepare(statement)));
     }
-    return { mf, db, artifacts: await mf.getR2Bucket("ARTIFACTS"), url: await mf.ready };
+    const updateBindings = async values => {
+      Object.assign(optionsForWorker.bindings, values);
+      await mf.setOptions(convertV4MiniflareOptions(optionsForWorker));
+    };
+    return { mf, db, updateBindings, artifacts: await mf.getR2Bucket("ARTIFACTS"), url: await mf.ready };
   } catch (error) {
     await mf.dispose();
     throw error;

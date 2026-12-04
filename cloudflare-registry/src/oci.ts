@@ -1,4 +1,5 @@
 import { principal, stageBody, downloadURL, sealed, type RegistryEnv } from './core';
+import { mirrorAttestor, eligibleMirrorManifest } from './oci-attestation';
 import { ociUpstream } from './oci-upstream';
 
 const API = { 'Docker-Distribution-API-Version': 'registry/2.0' };
@@ -166,6 +167,7 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
   if (!origin) return;
   const upstreamRepo = name.split('/').slice(1).join('/');
   const fetchUpstream = ociUpstream(env, origin, upstreamRepo);
+  const attest = mirrorAttestor(env, origin, upstreamRepo, fetchUpstream);
   type Candidate = {key:string; digest:string; size:number; kind:'manifest'|'blob'; media?:string; subject?:string|null; artifactType?:string|null; annotations?:string|null};
   const candidates: Candidate[] = [];
   const entries = new Map<string, {kind:'manifest'|'blob'; size:number; media?:string}>();
@@ -232,6 +234,7 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
     for (const d of children) await visit(d.digest,responseMedia === image ? 'blob' : 'manifest',d.size,d.mediaType,depth+1);
   }
   try {
+    const receipt = await attest(digest);
     await visit(digest,'manifest');
     const prior = await first(env,'SELECT r.name, m.repository AS mirror FROM oci_repositories r LEFT JOIN oci_mirrors m ON m.repository=r.name WHERE r.name=?',name);
     if (prior && !prior.mirror) fail(404,'NAME_UNKNOWN','repository name not known to registry');
@@ -242,6 +245,14 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
         ? env.DB.prepare("INSERT INTO oci_blobs(repository,digest,object_key,size) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,c.digest,c.key,c.size,name,origin.origin)
         : env.DB.prepare("INSERT INTO oci_manifests(repository,digest,object_key,size,media_type,subject,artifact_type,annotations) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,c.digest,c.key,c.size,c.media,c.subject ?? null,c.artifactType ?? null,c.annotations ?? null,name,origin.origin)),
     ];
+    statements.push(env.DB.prepare('INSERT INTO oci_mirror_attestations(repository,digest,status,identity,issuer,predicate) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO UPDATE SET status=excluded.status, identity=excluded.identity, issuer=excluded.issuer, predicate=excluded.predicate WHERE excluded.identity IS NOT NULL').bind(name,digest,receipt.status,receipt.identity ?? null,receipt.issuer ?? null,receipt.predicate ?? null,name,origin.origin));
+    for (const child of candidates) {
+      if (child.kind !== 'manifest' || child.digest === digest) continue;
+      statements.push(env.DB.prepare(`
+        INSERT OR IGNORE INTO oci_mirror_manifest_coverage(repository,digest,root_digest)
+        SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?)
+      `).bind(name,child.digest,digest,name,origin.origin));
+    }
     publishAttempted = true;
     const result = await env.DB.batch(statements);
     for (let i=0; i<candidates.length; i++) if (!changes(result[i+2])) await env.ARTIFACTS.delete(candidates[i].key).catch(() => {});
@@ -416,6 +427,9 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
       }
       const manifest = await first(env, 'SELECT m.* FROM oci_manifests m WHERE m.repository=? AND m.digest=COALESCE((SELECT digest FROM oci_tags WHERE repository=? AND tag=?),?)', name,name,ref,ref);
       if (!manifest) fail(404, 'MANIFEST_UNKNOWN', 'manifest unknown to registry');
+      if (mirror && (method === 'GET' || method === 'HEAD') && !await eligibleMirrorManifest(env, mirror.origin, name, manifest.digest)) {
+        fail(404, 'MANIFEST_UNKNOWN', 'cached manifest has no evidence from the required publisher');
+      }
       if (method === 'DELETE') {
         if (actor.role !== 'admin') fail(404, 'NAME_UNKNOWN', 'repository name not known to registry');
         if (ref.includes(':')) await env.DB.batch([env.DB.prepare('DELETE FROM oci_tags WHERE repository=? AND digest=?').bind(name,ref),env.DB.prepare('DELETE FROM oci_manifests WHERE repository=? AND digest=?').bind(name,ref)]);

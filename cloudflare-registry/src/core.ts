@@ -12,6 +12,7 @@ export interface RegistryEnv {
   UPSTREAMS?: string;
   OCI_UPSTREAMS?: string;
   OCI_UPSTREAM_AUTH?: string;
+  OCI_ATTESTATION_POLICIES?: string;
   BLOCK_UPSTREAM?: string;
   VERIFY?: Fetcher;
 }

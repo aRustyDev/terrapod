@@ -26,6 +26,7 @@ export default defineConfig(({ mode }) => {
       GRANT_KEY: bindings.secret(),
       CACHE_ONLY: bindings.text(process.env.TP_REGISTRY_CACHE_ONLY === "false" ? "false" : "true"),
       UPSTREAMS: bindings.text(process.env.TP_REGISTRY_UPSTREAMS ?? ""),
+      OCI_ATTESTATION_POLICIES: bindings.text(process.env.TP_REGISTRY_OCI_ATTESTATION_POLICIES ?? "{}"),
       OCI_UPSTREAMS: bindings.text(process.env.TP_REGISTRY_OCI_UPSTREAMS ?? ""),
       ...(process.env.TP_REGISTRY_OCI_MIRROR_TAG_TTL_SECONDS === undefined ? {} : {
         OCI_MIRROR_TAG_TTL_SECONDS: bindings.text(process.env.TP_REGISTRY_OCI_MIRROR_TAG_TTL_SECONDS),
