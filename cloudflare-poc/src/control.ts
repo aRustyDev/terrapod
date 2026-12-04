@@ -62,6 +62,7 @@ export interface ControlEnv {
   UPSTREAM_POLICY_DISABLED?: string;
   UPSTREAM_CLOUD_IDENTITY_DISABLED?: string;
   LOCAL_STAGING?: string;
+  FIXTURE_HTTP_TRANSFERS?: string;
   R2_ACCOUNT_ID?: string;
   R2_STAGING_BUCKET?: string;
   R2_STAGING_ACCESS_KEY_ID?: string;
@@ -1218,7 +1219,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
   if (api === "account/details" && request.method === "GET") {
     return json({ data: resource("users", who.id, { username: who.id, email: null }) });
   }
-  if (api === "organizations/default" && request.method === "GET") {
+  if (request.method === "GET" && "organizations/default" === api) {
     return json({ data: resource("organizations", "default", { name: "default", permissions: { "can-create-workspace": !who.workspace && !who.grants } }) });
   }
   if (api === "organizations/default/entitlement-set" && request.method === "GET") {

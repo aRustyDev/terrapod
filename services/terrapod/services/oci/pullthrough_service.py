@@ -187,14 +187,7 @@ async def ensure_mirror_repository(db, name: str, host: str) -> OCIRepository:
     """Get or create the local row standing in for an upstream repository."""
     from terrapod.services.oci import registry_service
 
-    existing = await registry_service.get_repository(db, name)
-    if existing is not None:
-        return existing
-    repository = OCIRepository(name=name, upstream=host, labels={}, owner_email=None)
-    db.add(repository)
-    await db.flush()
-    logger.info("oci_mirror_created", repository=name, upstream=host)
-    return repository
+    return await registry_service.ensure_repository(db, name, upstream=host, owner_email=None)
 
 
 async def current_upstream_digest(host: str, repository: str, tag: str) -> str | None:

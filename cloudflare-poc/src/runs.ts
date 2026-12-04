@@ -11,7 +11,6 @@ interface RunEnv {
   BROKER?: Fetcher;
   OPERATOR_STATE_GATEWAY_ENABLED?: string;
   TRANSFER_URL?: string;
-  PUBLIC_URL?: string;
   PRIMARY_PRIVATE_RUNNER?: string;
   CONFIGURE_ENABLED?: string;
 }
@@ -291,7 +290,6 @@ export function assignment(run: Run, token: string, env?: RunEnv) {
     token, planDigest: run.plan_digest, hasState: run.base_version !== null, workingDirectory: run.working_directory,
     isDestroy: run.is_destroy === 1, refreshOnly: run.refresh_only === 1, refresh: run.refresh !== 0,
     targets: JSON.parse(run.targets_json), replacements: JSON.parse(run.replacements_json),
-    stateUploadOrigin: env?.TRANSFER_URL ?? env?.PUBLIC_URL,
     stateGateway: env?.OPERATOR_STATE_GATEWAY_ENABLED === "true" ? env.TRANSFER_URL : undefined };
 }
 
