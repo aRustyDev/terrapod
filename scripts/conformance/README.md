@@ -1,0 +1,21 @@
+# TerraPod API conformance
+
+Run the same API cases against TerraPod beta.7 and a Cloudflare Workers candidate. Use a separate checkout with Node, Git, and Docker Compose. Install the candidate's locked dependencies before running the comparison.
+
+```sh
+git clone --depth 1 --branch v2.0.0-beta.7 https://github.com/mattrobinsonsre/terrapod.git pinned
+node scripts/conformance/conformance.mjs inventory --source pinned
+node scripts/conformance/conformance.mjs capture --source-dir pinned --out source.json
+node scripts/conformance/conformance.mjs compare --capture source.json --candidate-dir /path/to/candidate --json result.json --markdown result.md
+node --test scripts/conformance/*.test.mjs
+```
+
+The source commit is `9f90abaad84d50556ee3bcd705eb9569439b5f35`. The source fixture builds its API image and starts PostgreSQL, Redis, and private filesystem storage in a disposable Compose project. The candidate runs in Miniflare with local D1 and private R2 bindings. Each run creates synthetic credentials. Keep the candidate source and process logs in the local workspace.
+
+## Reports
+
+Captures contain the source revision and allowlisted response projections. Reports record the candidate digest and the expected and actual observations by case. Compare exits 0 for all pass, 1 for differences or unimplemented cases, and 2 for blocked observations or invalid input. The hosted column describes the evidence from that comparison.
+
+## Case contract
+
+Give each case a stable ID and link the registered methods and paths in the inventory. Both fixtures run the same case. Observe HTTP statuses and attributes that matter to callers. Compare dynamic values through their relationships to the request or a previous response. Restrict textual values to a documented enum and supply an upstream invariant before accepting a paired result. Inventory associations derived from the pinned client code are path matches. Review unresolved UI references before claiming route coverage.
