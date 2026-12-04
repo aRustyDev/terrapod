@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["src/**/*.ts", "cloudflare.config.ts", "vite.config.ts"]
+  "include": ["src/**/*.ts", "runner-fixture/**/*.ts", "cloudflare.config.ts", "vite.config.ts"]
 }
