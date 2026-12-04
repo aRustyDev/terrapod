@@ -27,6 +27,7 @@ export async function drill(env) {
 }
 export default { async fetch(request, env) {
   if (request.method !== "POST" || new URL(request.url).pathname !== "/drill") return new Response(null,{status:404});
+  if (typeof env.TOKEN !== "string" || !/^[a-f0-9]{64}$/.test(env.TOKEN)) return new Response(null, { status: 503 });
   const supplied = request.headers.get("authorization") ?? "";
   const encoder = new TextEncoder();
   const actual = encoder.encode(supplied), expected = encoder.encode(`Bearer ${env.TOKEN}`);

@@ -13,6 +13,7 @@ function statement(db, entry) {
 }
 export default { async fetch(request, env) {
   if (request.method !== 'POST' || new URL(request.url).pathname !== '/ops') return new Response(null,{status:404});
+  if (typeof env.TOKEN !== "string" || !/^[a-f0-9]{64}$/.test(env.TOKEN)) return new Response(null, { status: 503 });
   const enc = new TextEncoder(), actual = enc.encode(request.headers.get('authorization') ?? ''), expected = enc.encode(`Bearer ${env.TOKEN}`);
   if (actual.length !== expected.length || !crypto.subtle.timingSafeEqual(actual,expected)) return new Response(null,{status:403});
   if (Number(request.headers.get('content-length') || 0) > maxBody) return new Response(null,{status:413});
