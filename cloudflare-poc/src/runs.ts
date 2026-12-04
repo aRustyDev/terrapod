@@ -1,10 +1,11 @@
+import { isVcsWorkspace, vcsEnabled, type VcsEnv } from "./vcs";
 import { createHash, createHmac } from "node:crypto";
 import { body, hash, HttpError, json, now, record, requireBearer, string } from "./http";
 import { uploadRunLog } from "./run-logs";
 import { plaintext } from "./envelope";
 import { handoffToConfigure } from "./configure-handoff";
 
-interface RunEnv {
+interface RunEnv extends VcsEnv {
   DB: D1Database;
   ARTIFACTS: R2Bucket;
   RUNNER_TOKEN: string;
@@ -67,6 +68,14 @@ export function managedRunStatus(run: Run): string {
   return run.status;
 }
 
+function vcsApplySource(run: string, workspace: string) {
+  return "(NOT EXISTS (SELECT 1 FROM vcs_configurations vc WHERE vc.configuration_id=" + run + ".configuration_version_id)" +
+    " AND NOT EXISTS (SELECT 1 FROM vcs_workspace_bindings b WHERE b.workspace_id=" + workspace + ".id)" +
+    " OR EXISTS (SELECT 1 FROM vcs_configurations vc JOIN vcs_workspace_bindings b ON b.revision=vc.binding_revision" +
+    " JOIN vcs_connections c ON c.id=b.connection_id AND c.status='active'" +
+    " WHERE vc.configuration_id=" + run + ".configuration_version_id AND b.workspace_id=" + workspace + ".id))";
+}
+
 export function runResource(run: Run): Response {
   return json({ data: {
     type: "managed-runs", id: run.id,
@@ -88,6 +97,7 @@ export async function runByID(env: RunEnv, id: string): Promise<Run> {
 }
 
 export async function admitRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string): Promise<Response> {
+  if (await isVcsWorkspace(env,workspaceID)) throw new HttpError(422,"Inline apply runs are unavailable on VCS workspaces");
   const input = await body(request);
   if (input["is-configure"] === true) throw new HttpError(422, "Use the native run API for configure runs");
   const config = string(input.configuration, /^[\s\S]{1,50000}$/, "configuration");
@@ -115,7 +125,7 @@ export async function admitRun(request: Request, env: RunEnv, workspaceID: strin
 }
 
 /** The caller resolves the workspace and checks run:plan before admission. */
-export async function admitConfiguredRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string): Promise<Response> {
+export async function admitConfiguredRun(request: Request, env: RunEnv, workspaceID: string, actor: string, tokenHash?: string, resolved?: string): Promise<Response> {
   const data = record((await body(request)).data);
   const attrs = record(data.attributes ?? {});
   if (attrs["is-configure"] !== undefined && attrs["is-configure"] !== false) {
@@ -125,7 +135,7 @@ export async function admitConfiguredRun(request: Request, env: RunEnv, workspac
     throw new HttpError(422, "Playbook and limit are only available for configure runs");
   }
   const relationships = record(data.relationships);
-  const cv = record(record(relationships["configuration-version"]).data);
+  const cv = resolved ? {id:resolved,type:"configuration-versions"} : record(record(relationships["configuration-version"]).data);
   const versionID = string(cv.id, /^cv-[a-f0-9-]{36}$/, "configuration version");
   if (cv.type !== "configuration-versions") throw new HttpError(422, "Invalid configuration version relationship");
   if (attrs["plan-only"] !== undefined && typeof attrs["plan-only"] !== "boolean") {
@@ -174,6 +184,7 @@ export async function admitConfiguredRun(request: Request, env: RunEnv, workspac
     if (!settings || settings.speculative === 1) throw new HttpError(422, "Configure after apply requires workspace settings and a non-speculative configuration");
   }
   const configureOption = configureOverride === undefined ? null : Number(configureOverride);
+  const linked = await isVcsWorkspace(env,workspaceID);
   const id = "run-" + crypto.randomUUID();
   const run = await env.DB.prepare(
     "INSERT INTO managed_runs (id, workspace_id, actor, base_version, status, created_at, updated_at," +
@@ -181,6 +192,10 @@ export async function admitConfiguredRun(request: Request, env: RunEnv, workspac
     " SELECT ?, w.id, ?, w.latest_version, 'queued', ?, ?, 'either', cv.id, w.working_directory, (cv.speculative = 1 OR ? = 1), ?, ?, ?, ?, ?, ?, ?, ?" + (configureEnabled ? ", ?" : "") +
     " FROM workspaces w JOIN configuration_versions cv ON cv.workspace_id = w.id AND cv.id = ?" +
     " WHERE w.id = ? AND w.deleted_at IS NULL AND w.execution_mode = 'remote' AND w.state_diverged = 0 AND (? = 1 OR w.lock_owner IS NULL)" +
+    (linked ? resolved ?
+      " AND EXISTS (SELECT 1 FROM vcs_configurations vc JOIN vcs_workspace_bindings b ON b.workspace_id=w.id" +
+      " WHERE vc.configuration_id=cv.id AND vc.binding_revision=b.revision)" :
+      " AND (cv.speculative=1 OR ?=1)" : "") +
     " AND (? = 0 OR cv.speculative = 0)" +
     " AND (? = 0 OR cv.speculative = 0)" +
     (configureEnabled ? " AND (? IS NOT 1 OR (cv.speculative=0 AND EXISTS (SELECT 1 FROM workspace_configure_handoffs h WHERE h.workspace_id=w.id)))" : "") +
@@ -197,7 +212,8 @@ export async function admitConfiguredRun(request: Request, env: RunEnv, workspac
     " AND sv.committed_at IS NOT NULL AND sv.deleted_at IS NULL)) RETURNING *",
   ).bind(id, actor, now(), now(), Number(attrs["plan-only"] === true), Number(savePlan), Number(autoApply), tokenHash ?? null, Number(destroy), Number(refreshOnly),
     Number(attrs.refresh !== false), JSON.stringify(targets), JSON.stringify(replacements), ...(configureEnabled ? [configureOption] : []), versionID, workspaceID,
-    Number(savePlan), Number(savePlan), Number(autoApply), ...(configureEnabled ? [configureOption] : []), actor, actor, tokenHash ?? null,
+    Number(savePlan), ...(linked && !resolved ? [Number(attrs["plan-only"] === true)] : []),
+    Number(savePlan), Number(autoApply), ...(configureEnabled ? [configureOption] : []), actor, actor, tokenHash ?? null,
     Number(autoApply), actor, actor, tokenHash ?? null, Number(destroy), actor, actor, tokenHash ?? null).first<Run>();
   if (!run) throw new HttpError(409, "Workspace or configuration version cannot admit a run");
   const response = runResource(run);
@@ -220,6 +236,7 @@ export async function changeRun(request: Request, env: RunEnv, run: Run, action:
       " AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch())) AND EXISTS (" +
       " SELECT 1 FROM workspaces w WHERE w.id = managed_runs.workspace_id" +
       " AND w.deleted_at IS NULL AND w.latest_version IS managed_runs.base_version AND w.state_diverged = 0" +
+      (vcsEnabled(env) ? " AND " + vcsApplySource("managed_runs","w") : "") +
       " AND ((managed_runs.save_plan = 1 AND w.lock_owner IS NULL) OR" +
       " (managed_runs.save_plan = 0 AND w.lock_owner = 'run:' || managed_runs.id))) RETURNING *",
     ).bind(actor, tokenHash ?? null, now(), run.id, digest, actor, actor, tokenHash ?? null, actor, actor, tokenHash ?? null).first<Run>();
@@ -256,6 +273,7 @@ export async function autoConfirmRuns(env: RunEnv, runID: string | null = null):
     " WHERE r.status = 'planned' AND r.auto_apply = 1 AND r.plan_only = 0 AND r.save_plan = 0" +
     " AND r.plan_digest IS NOT NULL AND r.has_changes = 1 AND w.lock_owner = 'run:' || r.id" +
     " AND w.deleted_at IS NULL AND w.state_diverged = 0 AND w.latest_version IS r.base_version" +
+    (vcsEnabled(env) ? " AND " + vcsApplySource("r","w") : "") +
     " AND (r.actor NOT LIKE 'usr-%' OR EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t" +
     " ON t.principal_id = g.principal_id WHERE g.principal_id = r.actor AND g.workspace_id = r.workspace_id" +
     " AND g.capability = 'run:apply' AND t.token_hash = r.actor_token_hash AND t.revoked_at IS NULL AND t.expires_at > unixepoch()))" +
@@ -318,6 +336,7 @@ export async function claimAttempt(env: RunEnv, owner: string, assignedRun: stri
       " ON wp.workspace_id = r.workspace_id AND wp.pool_id = rp.pool_id WHERE rp.run_id = r.id AND ln.listener_id = ?))" : "") +
     " AND (r.configuration_version_id IS NULL OR EXISTS (SELECT 1 FROM configuration_versions cv" +
     " WHERE cv.id = r.configuration_version_id AND cv.workspace_id = r.workspace_id AND cv.status = 'uploaded'))" +
+    (vcsEnabled(env) ? " AND (r.status <> 'apply_queued' OR " + vcsApplySource("r","w") + ")" : "") +
     " AND (r.status <> 'apply_queued' OR COALESCE(r.approver_id, r.actor) NOT LIKE 'usr-%' OR EXISTS (" +
     " SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
     " WHERE g.principal_id = COALESCE(r.approver_id, r.actor) AND g.workspace_id = r.workspace_id AND g.capability = 'run:apply'" +

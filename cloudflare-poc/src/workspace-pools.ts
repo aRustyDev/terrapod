@@ -26,7 +26,7 @@ export async function workspacePools(env: ControlEnv, workspaceID: string): Prom
 // pool_update_nonce set to a fresh random nonce and RETURNING *. All statements
 // commit as one D1 batch; a no-op INSERT or UPDATE cannot modify assignments.
 export async function updateWorkspacePools(env: ControlEnv, update: D1PreparedStatement, workspaceID: string,
-  nonce: string, pools: string[]): Promise<Workspace | null> {
+  nonce: string, pools: string[], extra?: D1PreparedStatement): Promise<Workspace | null> {
   if (pools.length) {
     const placeholders = pools.map(() => "?").join(",");
     const count = await env.DB.prepare("SELECT count(*) AS total FROM listener_pools WHERE id IN (" + placeholders + ")")
@@ -41,6 +41,7 @@ export async function updateWorkspacePools(env: ControlEnv, update: D1PreparedSt
       "INSERT INTO workspace_pool_assignments (workspace_id,pool_id,priority) SELECT ?,?,? WHERE " + guard,
     ).bind(workspaceID, id, index, workspaceID, nonce)),
   ];
+  if (extra) statements.push(extra);
   const result = await env.DB.batch<Workspace>(statements);
   return result[0].results[0] ?? null;
 }

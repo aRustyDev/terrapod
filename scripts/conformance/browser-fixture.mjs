@@ -23,7 +23,6 @@ async function createRelay(upstream) {
         streams.set(destination.pathname, current);
         res.once('close', () => {
           current.delete(forwarded);
-          forwarded.destroy();
         });
       }
       response.on('error', () => res.destroy());
@@ -33,6 +32,7 @@ async function createRelay(upstream) {
       if (res.headersSent) res.destroy();
       else res.writeHead(502).end();
     });
+    res.once('close', () => forwarded.destroy());
     req.once('aborted', () => forwarded.destroy());
     req.pipe(forwarded);
   });
@@ -56,7 +56,8 @@ async function createRelay(upstream) {
   };
 }
 
-export async function startBrowser(fixture, { directory, executablePath }) {
+export async function startBrowser(fixture, { directory, executablePath, signal }) {
+  signal?.throwIfAborted();
   const url = new URL(fixture.origin);
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/' || url.username || url.password) {
     throw new Error('Browser fixture requires a local API origin');
@@ -68,6 +69,7 @@ export async function startBrowser(fixture, { directory, executablePath }) {
   const require = createRequire(join(root, 'e2e', 'package.json'));
   const { chromium } = require('@playwright/test');
   const command = join(web, 'node_modules', 'next', 'dist', 'bin', 'next');
+  signal?.throwIfAborted();
   const relay = await createRelay(url);
   const preload = fileURLToPath(new URL('./browser-loopback.mjs', import.meta.url));
   const environment = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR };
@@ -81,7 +83,7 @@ export async function startBrowser(fixture, { directory, executablePath }) {
   child.on('error', () => { failed = true; });
   child.stdout.on('data', chunk => { output = (output + chunk).slice(-4096); });
   child.stderr.resume();
-  const signal = code => {
+  const signalChild = code => {
     try {
       if (process.platform === 'win32') child.kill(code);
       else process.kill(-child.pid, code);
@@ -89,31 +91,52 @@ export async function startBrowser(fixture, { directory, executablePath }) {
       if (error.code !== 'ESRCH') throw error;
     }
   };
-  let browser;
-  const close = async () => {
-    try { await browser?.close(); } finally {
-      await relay.close();
+  let launch, closing;
+  const stopServer = async () => {
+    try { await relay.close(); } finally {
       if (child.pid && child.exitCode === null && child.signalCode === null) {
         const exit = once(child, 'exit');
-        signal('SIGTERM');
+        signalChild('SIGTERM');
         await Promise.race([exit, delay(3000, undefined, { ref: false })]);
         if (child.exitCode === null && child.signalCode === null) {
-          signal('SIGKILL');
+          signalChild('SIGKILL');
           await exit;
         }
       }
     }
   };
+  const interrupt = () => { void close().catch(() => {}); };
+  function close() {
+    if (!closing) {
+      signal?.removeEventListener('abort', interrupt);
+      const stopBrowser = async () => {
+        const browser = await launch?.catch(() => null);
+        await browser?.close();
+      };
+      closing = Promise.allSettled([stopServer(), stopBrowser()]).then(results => {
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      });
+    }
+    return closing;
+  }
+  signal?.addEventListener('abort', interrupt, { once: true });
   try {
     let origin;
     for (let attempt = 0; attempt < 180; attempt++) {
+      signal?.throwIfAborted();
       if (failed || child.exitCode !== null) throw new Error('Pinned WebUI failed to start');
       const address = output.match(/Local:\s+http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
       if (address && /Ready in/.test(output)) { origin = 'http://127.0.0.1:' + address; break; }
-      await delay(250);
+      await delay(250, undefined, { signal });
     }
     if (!origin) throw new Error('Pinned WebUI did not become ready');
-    browser = await chromium.launch({ headless: true, executablePath, env: environment, timeout: 20000 });
+    launch = chromium.launch({
+      headless: true, executablePath, env: environment, timeout: 20000,
+      ...(signal && { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }),
+    });
+    const browser = await launch;
+    signal?.throwIfAborted();
     return { browser, origin, close, drop: relay.drop };
   } catch (error) {
     await close();
