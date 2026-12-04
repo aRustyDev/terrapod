@@ -1,3 +1,4 @@
+import { isFixtureTransfer } from "./fixture-transfers";
 import { DurableObject } from "cloudflare:workers";
 import { equalSecret } from "./http";
 
@@ -5,8 +6,10 @@ interface ComputeEnv {
   GATEWAY: DurableObjectNamespace<GatewayContainer>;
   RUNNER: DurableObjectNamespace<RunnerContainer>;
   CONTROL_URL: string;
+  TRANSFER_URL?: string;
   TRANSFER_TOKEN: string;
   RUNNER_TOKEN: string;
+  FIXTURE_HTTP_TRANSFERS?: string;
   TLS_CERT_PEM: string;
   TLS_KEY_PEM: string;
   OPERATOR_STATE_ENABLED?: string;
@@ -42,7 +45,8 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
       if (!container.running) {
         container.start({ enableInternet: true, env: {
           TP_CONTROL_URL: this.env.CONTROL_URL, TP_TRANSFER_TOKEN: this.env.TRANSFER_TOKEN,
-          TP_TLS_CERT_PEM: this.env.TLS_CERT_PEM, TP_TLS_KEY_PEM: this.env.TLS_KEY_PEM,
+          ...(this.env.FIXTURE_HTTP_TRANSFERS === "true" ? { TP_FIXTURE_BOUND_STAGING: "true" } :
+            { TP_TLS_CERT_PEM: this.env.TLS_CERT_PEM, TP_TLS_KEY_PEM: this.env.TLS_KEY_PEM }),
           TP_LISTEN: "0.0.0.0:8443",
           ...(this.env.OPERATOR_STATE_ENABLED === "true" ? { TP_OPERATOR_STATE_ENABLED: "true", TP_INTERNAL_LISTEN: "0.0.0.0:8080" } : {}),
           ...(this.env.UPSTREAM_ARTIFACTS_ENABLED === "true" ? { TP_UPSTREAM_ARTIFACTS_ENABLED: "true" } : {}),
@@ -102,15 +106,16 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
   async fetch(request: Request): Promise<Response> {
     if (this.env.MAINTENANCE_MODE === "true") return new Response(null, { status: 503 });
     const path = new URL(request.url).pathname;
-    if (this.env.OPERATOR_STATE_ENABLED !== "true" || request.method !== "POST" ||
+    const publicUpload = this.env.FIXTURE_HTTP_TRANSFERS === "true" && isFixtureTransfer(request);
+    if (!publicUpload && (this.env.OPERATOR_STATE_ENABLED !== "true" || request.method !== "POST" ||
         !/^\/api\/(?:v1|terrapod\/v1)\/state-versions\/sv-[a-f0-9-]{36}\/actions\/rollback$/.test(path) ||
-        request.headers.get("X-Terrapod-Internal") !== this.env.TRANSFER_TOKEN) return new Response(null, { status: 403 });
+        request.headers.get("X-Terrapod-Internal") !== this.env.TRANSFER_TOKEN)) return new Response(null, { status: 403 });
     const container = this.ctx.container;
     if (!container) return new Response(null, { status: 503 });
     this.active += 1;
     try {
       await this.startGateway(container);
-      const port = container.getTcpPort(gatewayInternalPort);
+      const port = container.getTcpPort(publicUpload ? gatewayPort : gatewayInternalPort);
       let ready = false;
       for (let attempt = 0; attempt < 40; attempt++) {
         try {
@@ -122,7 +127,7 @@ export class GatewayContainer extends DurableObject<ComputeEnv> {
         await scheduler.wait(250);
       }
       if (!ready) return new Response(null, { status: 503 });
-      return await port.fetch(new Request("http://container" + path, request));
+      return await port.fetch(new Request("http://container" + path + new URL(request.url).search, request));
     } finally {
       this.active -= 1;
       if (this.active === 0 && container.running) await this.ctx.storage.setAlarm(Date.now() + gatewayIdle);
@@ -178,6 +183,7 @@ export class RunnerContainer extends DurableObject<ComputeEnv> {
     if (container.running) return;
     container.start({ enableInternet: true, env: {
       TP_CONTROL_URL: this.env.CONTROL_URL,
+      TP_TRANSFER_URL: this.env.TRANSFER_URL ?? this.env.CONTROL_URL,
       TP_RUNNER_TOKEN: this.env.RUNNER_TOKEN,
       TP_RUN_ID: assignment.run,
       TP_RUN_PHASE: assignment.phase,
@@ -211,6 +217,9 @@ export default {
     if (env.MAINTENANCE_MODE === "true" && pathname !== "/gateway/status" &&
         !/^\/run\/run-[a-f0-9-]{36}\/(?:plan|apply)\/stop$/.test(pathname)) {
       return new Response(null, { status: 503, headers: { "retry-after": "60" } });
+    }
+    if (env.FIXTURE_HTTP_TRANSFERS === "true" && isFixtureTransfer(request)) {
+      return env.GATEWAY.getByName("public-gateway").fetch(request);
     }
     if (/^\/api\/(?:v1|terrapod\/v1)\/state-versions\/sv-[a-f0-9-]{36}\/actions\/rollback$/.test(pathname)) {
       if (env.OPERATOR_STATE_ENABLED !== "true" || request.method !== "POST" || request.headers.get("X-Terrapod-Internal") !== env.TRANSFER_TOKEN) return new Response(null, { status: 403 });

@@ -21,12 +21,13 @@ import (
 var idPattern = regexp.MustCompile("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
 
 type gateway struct {
-	control     string
-	token       string
-	client      *http.Client
-	local       bool
-	uploadSlots chan struct{}
-	proxy       http.Handler
+	control      string
+	token        string
+	client       *http.Client
+	local        bool
+	boundStaging bool
+	uploadSlots  chan struct{}
+	proxy        http.Handler
 }
 
 type upload struct {
@@ -49,6 +50,7 @@ func main() {
 	}
 	g := &gateway{
 		control: control, token: token, local: local, uploadSlots: make(chan struct{}, 4),
+		boundStaging: os.Getenv("TP_FIXTURE_BOUND_STAGING") == "true",
 		client: &http.Client{
 			Timeout: 8 * time.Minute,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -281,7 +283,7 @@ func (g *gateway) allowedObjectURL(location *url.URL, local bool) bool {
 	}
 	if local {
 		controlURL, _ := url.Parse(g.control)
-		return g.local && location.Host == controlURL.Host && location.Scheme == controlURL.Scheme
+		return (g.local || (g.boundStaging && location.Scheme == "https")) && location.Host == controlURL.Host && location.Scheme == controlURL.Scheme
 	}
 	return location.Scheme == "https" && strings.HasSuffix(location.Hostname(), ".r2.cloudflarestorage.com")
 }

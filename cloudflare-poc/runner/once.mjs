@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { constants, createReadStream } from "node:fs";
+import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { chmod, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,8 +9,12 @@ import { initializeConfiguration, prepareConfiguration } from "./configuration.m
 
 const control = new URL(process.env.TP_CONTROL_URL ?? process.env.TP_API_URL);
 const allowLocal = process.env.TP_ALLOW_LOCAL_HTTP === "true";
-if (control.protocol !== "https:" && !(allowLocal && control.protocol === "http:" && control.hostname === "127.0.0.1")) {
-  throw new Error("Insecure control plane");
+const transferOrigin = new URL(process.env.TP_TRANSFER_URL ?? control.origin);
+for (const endpoint of [control, transferOrigin]) {
+  if (endpoint.username || endpoint.password ||
+      (endpoint.protocol !== "https:" && !(allowLocal && endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1"))) {
+    throw new Error("Insecure runner endpoint");
+  }
 }
 const token = process.env.TP_RUNNER_TOKEN;
 const jobToken = process.env.TP_AUTH_TOKEN;
@@ -33,7 +37,7 @@ async function expected(response, status, operation) {
 
 async function writeArtifact(response, file) {
   await expected(response, 200, "Read run artifact");
-  await writeFile(file, Readable.fromWeb(response.body), { mode: 0o600 });
+  await writeFile(file, Readable.fromWeb(response.body), { flag: "wx", mode: 0o600 });
 }
 
 function createLog() {
@@ -140,13 +144,34 @@ async function settleApplied(path, token, receipt) {
   if ((await complete.json()).data.attributes.status !== "applied") throw new Error("Run did not settle as applied");
 }
 
-async function stateFingerprints(source) {
-  const bytesDigest = createHash("sha256");
+async function readStateSnapshot(path) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const metadata = await file.stat();
+    if (!metadata.isFile() || metadata.size > 256 * 1024 * 1024) {
+      throw new Error("Resulting state must be a regular file of at most 256 MiB");
+    }
+    const state = Buffer.allocUnsafe(metadata.size);
+    let offset = 0;
+    while (offset < state.length) {
+      const { bytesRead } = await file.read(state, offset, state.length - offset, offset);
+      if (!bytesRead) throw new Error("Resulting state was truncated during read");
+      offset += bytesRead;
+    }
+    const { bytesRead } = await file.read(Buffer.alloc(1), 0, 1, offset);
+    if (bytesRead) throw new Error("Resulting state grew during read");
+    return state;
+  } finally {
+    await file.close();
+  }
+}
+
+function stateFingerprints(state) {
   const contentDigest = createHash("sha256");
   let quoted = false;
   let escaped = false;
-  for await (const bytes of source) {
-    bytesDigest.update(bytes);
+  for (let offset = 0; offset < state.length; offset += 64 * 1024) {
+    const bytes = state.subarray(offset, offset + 64 * 1024);
     const compact = Buffer.allocUnsafe(bytes.length);
     let length = 0;
     // OpenTofu can reformat a state file without advancing its serial.
@@ -159,7 +184,7 @@ async function stateFingerprints(source) {
     }
     contentDigest.update(compact.subarray(0, length));
   }
-  return { raw: bytesDigest.digest("hex"), content: contentDigest.digest("hex") };
+  return { raw: createHash("sha256").update(state).digest("hex"), content: contentDigest.digest("hex") };
 }
 
 async function perform(lease, directory, log) {
@@ -171,7 +196,7 @@ async function perform(lease, directory, log) {
   let baseline;
   if (lease.hasState) {
     await writeArtifact(await request(path + "state", lease.token), statePath);
-    if (lease.phase === "apply") baseline = await stateFingerprints(createReadStream(statePath));
+    if (lease.phase === "apply") baseline = stateFingerprints(await readStateSnapshot(statePath));
   }
   await initializeConfiguration(directory, () => execute(directory, ["init", "-no-color", "-input=false"], lease, {}, log));
   const planFile = join(directory, "approved.tfplan");
@@ -210,41 +235,18 @@ async function perform(lease, directory, log) {
   // Preserve resulting state even if the optional log upload fails.
   await publishLog(path, lease.token, log).catch(() => console.error("Run log upload failed"));
 
-  const handle = await open(statePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    await publishAppliedState(lease, path, handle, baseline);
-  } finally {
-    await handle.close();
-  }
-}
-
-async function publishAppliedState(lease, path, handle, baseline) {
-  const metadata = await handle.stat();
-  if (!metadata.isFile() || metadata.size === 0 || metadata.size > 256 * 1024 * 1024) {
-    throw new Error("Expected a regular nonempty state file within TerraPod's 256 MiB upload limit");
-  }
-  const size = metadata.size;
-  const stream = () => handle.createReadStream({ start: 0, end: size - 1, autoClose: false });
-  if (baseline && (await stateFingerprints(stream())).content === baseline.content) {
-    if (!lease.stateGateway) throw new Error("The trusted state comparison gateway is not configured");
-    const gateway = new URL(lease.stateGateway);
-    if (gateway.protocol !== "https:" && !(allowLocal && gateway.protocol === "http:" && gateway.hostname === "127.0.0.1")) {
-      throw new Error("Insecure state comparison gateway");
+  const state = await readStateSnapshot(statePath);
+  if (baseline && stateFingerprints(state).content === baseline.content) {
+    if (!lease.stateGateway || new URL(lease.stateGateway).origin !== transferOrigin.origin) {
+      throw new Error("Untrusted state comparison gateway");
     }
-    const proof = await fetch(new URL("/api/v1/runs/" + lease.id + "/artifacts/state", gateway), {
-      method: "PUT", headers: { authorization: "Bearer " + lease.token, "content-length": String(size) },
-      body: stream(), duplex: "half", redirect: "error",
+    const proof = await fetch(new URL("/api/v1/runs/" + lease.id + "/artifacts/state", transferOrigin), {
+      method: "PUT", headers: { authorization: "Bearer " + lease.token }, body: state, redirect: "error",
     });
     await expected(proof, 200, "Verify unchanged state");
     await proof.body?.cancel();
     await settleApplied(path, lease.token, { outcome: "unchanged", "state-sha256": baseline.raw });
     return;
-  }
-  const state = Buffer.allocUnsafe(size);
-  for (let offset = 0; offset < size;) {
-    const { bytesRead } = await handle.read(state, offset, size - offset, offset);
-    if (bytesRead === 0) throw new Error("State file was truncated during publication");
-    offset += bytesRead;
   }
   const { serial, lineage } = JSON.parse(state);
   const md5 = createHash("md5").update(state).digest("hex");
@@ -254,15 +256,13 @@ async function publishAppliedState(lease, path, handle, baseline) {
   });
   await expected(reserved, 201, "Reserve resulting state");
   const version = (await reserved.json()).data;
-  const uploadURL = new URL(version.attributes["hosted-state-upload-url"]);
-  if (uploadURL.protocol !== "https:" && !(allowLocal && uploadURL.protocol === "http:" && uploadURL.hostname === "127.0.0.1")) {
-    throw new Error("Insecure transfer origin");
+  const issuedUpload = new URL(version.attributes["hosted-state-upload-url"]);
+  if (issuedUpload.origin !== transferOrigin.origin || issuedUpload.username || issuedUpload.password ||
+      !/^\/api\/tfe\/v2\/state-versions\/sv-[a-f0-9-]{36}\/content$/.test(issuedUpload.pathname) ||
+      !issuedUpload.searchParams.get("token")) {
+    throw new Error("Untrusted state upload destination");
   }
-  const trustedOrigin = new URL(lease.stateUploadOrigin ?? lease.stateGateway ?? control).origin;
-  if (uploadURL.origin !== trustedOrigin || uploadURL.username || uploadURL.password || uploadURL.hash ||
-      !/^\/api\/tfe\/v2\/state-versions\/sv-[a-f0-9-]{36}\/content$/.test(uploadURL.pathname)) {
-    throw new Error("Unexpected state transfer destination");
-  }
+  const uploadURL = new URL(issuedUpload.pathname + issuedUpload.search, transferOrigin);
   let transfer;
   for (let attempt = 0; attempt < 6; attempt++) {
     try {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 export async function lifecycle(origin, admin, receiptPath) {
   const api = "/api/tfe/v2", suffix = randomBytes(6).toString("hex");
@@ -67,4 +69,13 @@ export async function lifecycle(origin, admin, receiptPath) {
   await expect(await req(api + "/workspaces/" + restored.id + "/current-state-version", "GET", undefined, scoped), 404, "deny cross-workspace restored state");
   receipt.versions.push(current.id); receipt.completed = true; await save();
   console.log(JSON.stringify({ check: "hosted-workspace-state-lifecycle", receipt: receiptPath, workspaces: receipt.workspaces, versions: receipt.versions }));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const [secretsPath, fixture] = process.argv.slice(2);
+  assert.ok(secretsPath && fixture, "Supply protected secrets and fixture directory");
+  const secrets = JSON.parse(await readFile(secretsPath, "utf8")), prefix = process.env.TP_QUAL_PREFIX;
+  assert.match(prefix ?? "", /^terrapod-qual-[a-f0-9]{8,20}$/);
+  assert.equal(new URL(secrets.PUBLIC_URL).origin, `https://${prefix}.terrapod.example.test`);
+  await lifecycle(secrets.PUBLIC_URL, secrets.ADMIN_TOKEN, join(fixture, "lifecycle.json"));
 }

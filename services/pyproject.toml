@@ -34,7 +34,7 @@ slack-sdk = "^3.33.0"
 pyyaml = "^6.0.0"
 aiofiles = "^25.1.0"
 # AWS S3
-aioboto3 = "^15.5.0"
+aiobotocore = ">=3.10,<4.0"
 # Azure Blob Storage
 azure-storage-blob = "^12.25.0"
 azure-identity = "^1.21.0"
@@ -75,9 +75,9 @@ standard-imghdr = "^3.13"
 # speaks OpenAI Chat Completions request shape to LiteLLM; LiteLLM
 # handles per-provider request translation and auth in-process.
 #
-# Upper bound <2.0 is the standard major-version cap. Lower bound
-# 1.100.4 patches CVE-2026-114612; 1.87 patched the proxy-mode CVEs
-# (CVE-2026-40217, CVE-2026-42203,
+# Upper bound <2.0 is the standard major-version cap. Lower bound 1.104.0
+# fixes CVE-2026-114612 across release branches. Version 1.87 patched the
+# proxy-mode CVEs (CVE-2026-40217, CVE-2026-42203,
 # CVE-2026-42208, CVE-2026-42271) — all proxy-only, not reachable from
 # how Terrapod uses litellm (library-only via acompletion(), proxy
 # never started) — and relaxes the aiohttp pin from ==3.13.5 to
@@ -89,7 +89,7 @@ standard-imghdr = "^3.13"
 # requires_python = <3.14, so the whole project was pinned to 3.13 by
 # one dependency. That cap is gone as of 1.99.0 (<3.15,>=3.10), which
 # is what let the floor move to 3.14 in 2.0 (#1461).
-litellm = ">=1.100.4,<2.0"
+litellm = ">=1.104.0,<2.0"
 # Required at RUNTIME by litellm's completion() path: litellm 1.9x lazily imports
 # litellm.responses.mcp -> litellm.proxy.common_utils.http_parsing_utils, which
 # does an unconditional `import orjson`. orjson is one of litellm's own optional
@@ -178,7 +178,6 @@ warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
 module = [
-    "aioboto3",
     "aiobotocore.*",
     "azure.*",
     "google.*",
