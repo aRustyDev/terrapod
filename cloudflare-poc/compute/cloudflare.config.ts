@@ -36,6 +36,7 @@ return {
       GATEWAY: bindings.durableObject({ worker: name, exportName: "GatewayContainer" }),
       RUNNER: bindings.durableObject({ worker: name, exportName: "RunnerContainer" }),
       CONTROL_URL: bindings.text(origin),
+      TRANSFER_URL: bindings.text(origin),
       OPERATOR_STATE_ENABLED: bindings.text("true"),
       UPSTREAM_ARTIFACTS_ENABLED: bindings.text("true"),
       CONTROL_PROXY_ENABLED: bindings.text("false"),

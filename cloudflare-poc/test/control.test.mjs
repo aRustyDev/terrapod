@@ -1176,7 +1176,7 @@ test("stock OpenTofu remote plan and apply run through the controller", {
       if (ready) {
         try {
           await run(process.execPath, [new URL("../runner/once.mjs", import.meta.url).pathname.replaceAll("%20", " ")], {
-            env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" }, timeout: 60_000,
+            env: { ...process.env, TP_CONTROL_URL: control, TP_TRANSFER_URL: transfer, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" }, timeout: 60_000,
           });
         } catch (error) { workerError = error; stopped = true; }
       } else await delay(100);
@@ -1335,7 +1335,7 @@ test("managed execution applies the reviewed native OpenTofu plan and commits th
   }), 201);
   const admitted = await admit();
   const launch = () => run(process.execPath, [new URL("../runner/once.mjs", import.meta.url).pathname.replaceAll("%20", " ")], {
-    env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" },
+    env: { ...process.env, TP_CONTROL_URL: control, TP_TRANSFER_URL: transfer, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" },
   });
   await launch();
   const planned = await attributes(await request(runPath + admitted.id), 200);
