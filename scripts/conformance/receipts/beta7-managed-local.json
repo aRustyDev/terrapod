@@ -1,0 +1,40 @@
+{
+  "sourceCommit": "9f90abaad84d50556ee3bcd705eb9569439b5f35",
+  "candidateFingerprint": "sha256:33cc503101eff3dbc56048153a85bb9af5a20cc4875884f033b63246cc1a9455",
+  "hosted": "not-run",
+  "fixture": {
+    "privateLinuxKubernetes": true,
+    "guestInitiatedRelay": true,
+    "hostToGuestRelayTimedOut": true,
+    "listenerIndexDigest": "sha256:d359c4ff2bcb773d53f5e4d82d1187d6b6554e905a7e4ec55585a6a646480ef0",
+    "runnerIndexDigest": "sha256:1be4b5dd0fd0a6cd8d78b8d473208649344c4246bd2313953f65af1056961086",
+    "fixtureOpenSSLArmcap": "0",
+    "opentofuVersion": "1.12.4",
+    "opentofuPlatform": "linux_arm64",
+    "opentofuArchiveSha256": "a3b01db857c7c650768ffa8ad9119dc2db82fe1b98125b7238392a160aca7f8a"
+  },
+  "managedSpeculativePlan": {
+    "source": {"cliInitExit": 0, "cliPlanExit": 0, "jobCompletions": 1, "planOnly": true, "publicRunStatus": "planned", "artifactUploadObserved": true, "cliLogs": "initial runner lines"},
+    "candidate": {"cliInitExit": 0, "cliPlanExit": 0, "jobCompletions": 1, "planOnly": true, "publicRunStatus": "planned_and_finished", "artifactUploadObservedInSeparateRuns": true, "cliLogs": "plan and outputs"},
+    "execution": "pass",
+    "publicStatus": "fail",
+    "issue": 157
+  },
+  "interruptedApply": {
+    "candidate": {
+      "activeJobCheckpoint": true,
+      "exactCheckpointMarker": true,
+      "originalJobStopped": true,
+      "publicRunStatusAfterCancel": "errored",
+      "statePointerPreserved": true,
+      "workspaceDiverged": true,
+      "reviewedReplacementBytesVerified": true,
+      "workspaceDivergenceCleared": true,
+      "resumedRunApplied": true,
+      "resumedStateMarkerVerified": true,
+      "resumedStateRunRelationship": false,
+      "staleLeaseProbes": "not-run"
+    },
+    "stateRunRelationshipIssue": 159
+  }
+}
