@@ -803,7 +803,7 @@ jobs:
   # Requires "Dependency graph" enabled in repo Settings > Code security
   dependency-review:
     name: Dependency Review
-    if: github.event_name == 'pull_request' && !github.event.repository.fork
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -815,20 +815,6 @@ jobs:
         with:
           fail-on-severity: high
           comment-summary-in-pr: on-failure
-
-  dependency-review-fork:
-    name: Dependency Review (fork)
-    # GitHub's dependency comparison API returns 403 for fork repositories.
-    # Compare two actual scans of the checked-in dependency manifests.
-    if: github.event_name == 'pull_request' && github.event.repository.fork
-    permissions:
-      actions: read
-      contents: read
-      security-events: write
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
-    with:
-      fail-on-vuln: true
-      upload-sarif: false
 
   # ── Docs Audit ─────────────────────────────────────────
   docs-audit:
@@ -3755,7 +3741,6 @@ jobs:
       - secret-scan
       - codeql
       - dependency-review
-      - dependency-review-fork
       - helm-lint
       - helm-smoke
       - helm-config-contract
@@ -3818,7 +3803,6 @@ jobs:
             "${{ needs.secret-scan.result }}"
             "${{ needs.codeql.result }}"
             "${{ needs.dependency-review.result }}"
-            "${{ needs.dependency-review-fork.result }}"
             "${{ needs.helm-lint.result }}"
             "${{ needs.helm-smoke.result }}"
             "${{ needs.helm-config-contract.result }}"
