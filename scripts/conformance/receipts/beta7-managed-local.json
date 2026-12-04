@@ -21,6 +21,20 @@
     "issue": 157
   },
   "interruptedApply": {
+    "source": {
+      "activeJobCheckpoint": true,
+      "exactCheckpointMarker": true,
+      "originalJobStopped": true,
+      "publicRunStatusAfterCancel": "applied",
+      "statePointerPreserved": false,
+      "newStateLinkedToInterruptedRun": true,
+      "workspaceDiverged": false,
+      "reviewedReplacementBytesVerified": true,
+      "resumedRunApplied": true,
+      "resumedStateMarkerVerified": true,
+      "resumedStateRunRelationship": true,
+      "staleLeaseProbes": "not-run"
+    },
     "candidate": {
       "activeJobCheckpoint": true,
       "exactCheckpointMarker": true,
@@ -35,6 +49,9 @@
       "resumedStateRunRelationship": false,
       "staleLeaseProbes": "not-run"
     },
+    "recoveryExecution": "pass",
+    "cancellationParity": "fail",
+    "cancellationParityIssue": 160,
     "stateRunRelationshipIssue": 159
   }
 }
