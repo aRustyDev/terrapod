@@ -267,6 +267,7 @@ export class ConfigureContainer extends DurableObject<ComputeEnv> {
           TP_CONTROL_URL: this.env.CONTROL_URL,
           TP_CONFIGURE_RUNNER_TOKEN: this.env.CONFIGURE_RUNNER_TOKEN,
           TP_CONFIGURE_RUN_ID: run,
+          TP_ANSIBLE_UNPRIVILEGED: "1",
         } });
         await this.ctx.storage.delete("attempts");
         await container.setInactivityTimeout(25 * 60_000);
