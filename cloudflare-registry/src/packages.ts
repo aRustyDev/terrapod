@@ -98,7 +98,12 @@ export async function packageRoutes(request: Request, env: RegistryEnv): Promise
   const url = new URL(request.url);
   const match = /^\/api\/(?:v1|v2|terrapod\/v1)\/package-cache\/(pypi|npm|go|nuget)\/(.+)$/.exec(url.pathname);
   if (!match || request.method !== 'GET') return null;
-  await principal(request, env, 'either');
+  try { await principal(request, env, 'either'); }
+  catch (error) {
+    if (!(error instanceof HttpError) || error.status !== 401 || match[1] !== 'nuget') throw error;
+    return Response.json({ detail: 'Authentication required' }, { status: 401,
+      headers: { 'WWW-Authenticate': 'Basic realm="TerraPod NuGet"', 'Cache-Control': 'private, no-store' } });
+  }
   if (match[1] === 'go' || match[1] === 'nuget') return extendedRoutes(request, env, match[1], match[2]);
   const ecosystem = match[1] as Ecosystem;
   let tail: string;
