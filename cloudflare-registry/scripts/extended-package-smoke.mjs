@@ -25,7 +25,8 @@ async function run(command, args, env = {}) {
     return await exec(command, args, { cwd: work, env: { ...process.env, ...env }, timeout: 90_000 });
   } catch (error) {
     const output = [error.stderr, error.stdout].filter(Boolean).join("\n");
-    const redacted = output.replaceAll(token, "[redacted]").replaceAll(encodeURIComponent(token), "[redacted]").replaceAll(credential, "[redacted]");
+    const redacted = output.replaceAll(token, "[redacted]").replaceAll(encodeURIComponent(token), "[redacted]")
+      .replaceAll(credential, "[redacted]").replace(/[?&](?:signature|X-Amz-Signature)=[^&\s"'<>]+/gi, "[redacted]");
     throw new Error(`${command} exited with ${error.code ?? error.signal}: ${redacted.slice(-3500)}`);
   }
 }

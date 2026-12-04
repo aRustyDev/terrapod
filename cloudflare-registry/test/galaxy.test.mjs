@@ -28,13 +28,15 @@ test('public Galaxy follows its artifact CDN without widening redirect access', 
    calls.push(url.origin + url.pathname);
    if (url.origin === cdn) return new Response(body);
    if (url.pathname === '/artifact') return Response.redirect(destination, 302);
-   return Response.json({ artifact: { sha256 }, download_url: galaxy + '/artifact' });
+   const download = url.pathname.endsWith('/2.0.0/') ? 'https://unrelated.example/metadata-url' : galaxy + '/artifact';
+   return Response.json({ artifact: { sha256 }, download_url: download });
   } },
  });
  t.after(() => mf.dispose());
  const url = 'https://test/api/v1/package-cache/galaxy/v3/collections/acme/example/versions/1.0.0/download/acme-example-1.0.0.tar.gz';
- const fetch = () => mf.dispatchFetch(url, { headers: authorization('reader'), redirect:'manual' });
+ const fetch = (path = url) => mf.dispatchFetch(path, { headers: authorization('reader'), redirect:'manual' });
  assert.equal((await fetch()).status, 502);
+ assert.equal((await fetch(url.replaceAll('1.0.0', '2.0.0'))).status, 502);
  assert.ok(calls[0].includes('/collections/index/'));
  assert.equal(calls.some(call => call.startsWith('https://unrelated.example')), false);
  destination = cdn + '/archive';

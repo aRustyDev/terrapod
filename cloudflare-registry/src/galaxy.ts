@@ -14,20 +14,19 @@ async function document(env:RegistryEnv,ns:string,name:string,kind:string,upstre
  await run(env,'INSERT OR IGNORE INTO galaxy_documents VALUES (?,?,?,?)',ns,name,kind,JSON.stringify(value)); return value;
 }
 
-async function galaxyArtifact(env: RegistryEnv, initial: URL): Promise<Response> {
- const publicGalaxy = 'https://galaxy.ansible.com';
+const publicGalaxy = 'https://galaxy.ansible.com';
+async function galaxyArtifact(env: RegistryEnv, upstream: URL, initial: URL): Promise<Response> {
  const publishedContent = 'https://ansible-galaxy-ng.s3.dualstack.us-east-1.amazonaws.com';
- const redirectOrigins = new Set([initial.origin, ...(initial.origin === publicGalaxy ? [publishedContent] : [])]);
+ const allowedOrigins = new Set([upstream.origin, ...(upstream.origin === publicGalaxy ? [publishedContent] : [])]);
  let current = initial;
  for (let hop = 0; hop <= 3; hop++) {
+  if (!allowedOrigins.has(current.origin) || current.username || current.password) break;
   const response = await upstreamFetch(env, current);
   if (![301, 302, 303, 307, 308].includes(response.status)) return response;
   const location = response.headers.get('location');
   await response.body?.cancel();
   if (!location || hop === 3) break;
-  const next = new URL(location, current);
-  if (!redirectOrigins.has(next.origin) || next.username || next.password) break;
-  current = next;
+  try { current = new URL(location, current); } catch { break; }
  }
  throw new HttpError(502, 'Galaxy artifact redirect is unavailable');
 }
@@ -40,10 +39,10 @@ export async function galaxyRoutes(request:Request,env:RegistryEnv):Promise<Resp
  const m=/^\/api\/v1\/package-cache\/galaxy\/v3\/collections\/([^/]+)\/([^/]+)\/(?:versions\/(?:([^/]+)\/(?:download\/([^/]+))?)?)?$/.exec(path);
  if(!m) throw new HttpError(404,'Not found'); const [,ns,name,version,filename]=m;
  if(!segment(ns)||!segment(name)||(version&&!versionOK(version))) throw new HttpError(400,'Invalid Galaxy coordinates');
- const base=`${url.origin}${prefix}`, root=((env as RegistryEnv & {GALAXY_UPSTREAM?:string}).GALAXY_UPSTREAM || 'https://galaxy.ansible.com').replace(/\/$/,'');
+ const base=`${url.origin}${prefix}`, root=((env as RegistryEnv & {GALAXY_UPSTREAM?:string}).GALAXY_UPSTREAM || publicGalaxy).replace(/\/$/,'');
  let upstream:URL;
  try {
-  const collectionPath = new URL(root).origin === 'https://galaxy.ansible.com'
+  const collectionPath = new URL(root).origin === publicGalaxy
    ? '/api/v3/plugin/ansible/content/published/collections/index'
    : '/api/v3/collections';
   upstream = new URL(`${root}${collectionPath}/${ns}/${name}/`);
@@ -71,6 +70,6 @@ export async function galaxyRoutes(request:Request,env:RegistryEnv):Promise<Resp
  if(sealed(env) && !archive) throw new HttpError(404,'Collection artifact not cached');
  const detail=await document(env,ns,name,`version:${version}`,upstreamVersion(version));
  if(!filename) return Response.json({...detail,href:`${local}versions/${version}/`,download_url:`${local}versions/${version}/download/${expected}`});
- if(!archive) { const sha=detail.artifact?.sha256; if(typeof sha!=='string'||!/^[a-fA-F0-9]{64}$/.test(sha)||typeof detail.download_url!=='string') throw new HttpError(502,'Galaxy artifact digest missing'); let target:URL; try { target=new URL(detail.download_url,upstream); } catch { throw new HttpError(502,'Invalid Galaxy artifact URL'); } const response=await galaxyArtifact(env,target); if(!response.ok || !response.body) throw new HttpError(502,'Galaxy artifact unavailable'); const staged=await stageBody(response.body,env.STAGING,`galaxy/staging/${crypto.randomUUID()}`,{maxBytes:512*1024*1024,expectedSha256:sha.toLowerCase()}); const item=await env.STAGING.get(staged.key); if(!item) throw new HttpError(500,'Staged artifact missing'); const key=`galaxy/${ns}/${name}/${version}/${crypto.randomUUID()}`; try { await env.ARTIFACTS.put(key,item.body); await run(env,'INSERT OR IGNORE INTO galaxy_archives VALUES (?,?,?,?,?)',ns,name,version,sha.toLowerCase(),key); } finally { await env.STAGING.delete(staged.key); } archive=await one(env,'SELECT * FROM galaxy_archives WHERE namespace=? AND name=? AND version=?',ns,name,version); }
+ if(!archive) { const sha=detail.artifact?.sha256; if(typeof sha!=='string'||!/^[a-fA-F0-9]{64}$/.test(sha)||typeof detail.download_url!=='string') throw new HttpError(502,'Galaxy artifact digest missing'); let target:URL; try { target=new URL(detail.download_url,upstream); } catch { throw new HttpError(502,'Invalid Galaxy artifact URL'); } const response=await galaxyArtifact(env,upstream,target); if(!response.ok || !response.body) throw new HttpError(502,'Galaxy artifact unavailable'); const staged=await stageBody(response.body,env.STAGING,`galaxy/staging/${crypto.randomUUID()}`,{maxBytes:512*1024*1024,expectedSha256:sha.toLowerCase()}); const item=await env.STAGING.get(staged.key); if(!item) throw new HttpError(500,'Staged artifact missing'); const key=`galaxy/${ns}/${name}/${version}/${crypto.randomUUID()}`; try { await env.ARTIFACTS.put(key,item.body); await run(env,'INSERT OR IGNORE INTO galaxy_archives VALUES (?,?,?,?,?)',ns,name,version,sha.toLowerCase(),key); } finally { await env.STAGING.delete(staged.key); } archive=await one(env,'SELECT * FROM galaxy_archives WHERE namespace=? AND name=? AND version=?',ns,name,version); }
  return Response.redirect(await downloadURL(request,env,archive!.object_key),302);
 }
