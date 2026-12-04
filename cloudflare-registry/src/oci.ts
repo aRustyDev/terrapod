@@ -1,4 +1,5 @@
-import { principal, stageBody, downloadURL, sealed, upstreamFetch, type RegistryEnv } from './core';
+import { principal, stageBody, downloadURL, sealed, type RegistryEnv } from './core';
+import { ociUpstream } from './oci-upstream';
 
 const API = { 'Docker-Distribution-API-Version': 'registry/2.0' };
 const component = '[a-z0-9]+(?:(?:\\.|_|__|-+)[a-z0-9]+)*';
@@ -164,6 +165,7 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
   const origin = mirrorOrigin(env, name);
   if (!origin) return;
   const upstreamRepo = name.split('/').slice(1).join('/');
+  const fetchUpstream = ociUpstream(env, origin, upstreamRepo);
   type Candidate = {key:string; digest:string; size:number; kind:'manifest'|'blob'; media?:string; subject?:string|null; artifactType?:string|null; annotations?:string|null};
   const candidates: Candidate[] = [];
   const entries = new Map<string, {kind:'manifest'|'blob'; size:number; media?:string}>();
@@ -186,7 +188,7 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
     }
     if (kind === 'manifest' && media && media !== image && media !== index) fail(400,'UNSUPPORTED','upstream manifest media type unsupported');
     if (kind === 'blob' && (size === undefined || size > 512 * 1024 * 1024)) fail(400,'MANIFEST_INVALID','upstream blob exceeds limit');
-    const fetched = await upstreamFetch(env, upstream(`${kind === 'manifest' ? 'manifests' : 'blobs'}/${ref}`), kind === 'manifest' ? {headers:{Accept:`${image}, ${index}`}} : undefined);
+    const fetched = await fetchUpstream(upstream(`${kind === 'manifest' ? 'manifests' : 'blobs'}/${ref}`), kind === 'manifest' ? {headers:{Accept:`${image}, ${index}`}} : undefined);
     if (fetched.status !== 200) fail(400,'UNSUPPORTED','upstream content unavailable or unsupported');
     const responseMedia = (fetched.headers.get('content-type') || '').split(';',1)[0].trim();
     if (kind === 'manifest' && ((responseMedia !== image && responseMedia !== index) || (media && responseMedia !== media))) fail(400,'UNSUPPORTED','upstream manifest media type unsupported');
@@ -272,7 +274,8 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
   const key = `oci/tag-checks/${crypto.randomUUID()}`;
   try {
     const repo = name.split('/').slice(1).join('/');
-    const remote = await upstreamFetch(env, new URL(`/v2/${repo}/manifests/${tag}`, origin), {headers:{Accept:'application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json'}});
+    const fetchUpstream = ociUpstream(env, origin, repo);
+    const remote = await fetchUpstream(new URL(`/v2/${repo}/manifests/${tag}`, origin), {headers:{Accept:'application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json'}});
     if (remote.status !== 200 || !['application/vnd.oci.image.manifest.v1+json','application/vnd.oci.image.index.v1+json'].includes((remote.headers.get('content-type') || '').split(';',1)[0].trim())) fail(400,'UNSUPPORTED','upstream tag unavailable or unsupported');
     const staged = await stageBody(remote.body, env.STAGING, key, {maxBytes:MAX_MANIFEST});
     const digest = `sha256:${staged.sha256}`;
