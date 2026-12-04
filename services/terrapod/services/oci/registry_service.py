@@ -24,6 +24,7 @@ import json
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from terrapod.db.models import OCIBlob, OCIManifest, OCIRepository, OCIRepositoryBlob, OCITag
@@ -56,6 +57,20 @@ async def get_repository(db: AsyncSession, name: str) -> OCIRepository | None:
     """Look up a repository by its full name."""
     result = await db.execute(select(OCIRepository).where(OCIRepository.name == name))
     return result.scalar_one_or_none()
+
+
+async def ensure_push_repository(
+    db: AsyncSession, name: str, owner_email: str | None
+) -> OCIRepository:
+    """Create once under concurrent pushes, preserving the winning owner."""
+    await db.execute(
+        insert(OCIRepository)
+        .values(name=name, owner_email=owner_email, labels={})
+        .on_conflict_do_nothing(index_elements=[OCIRepository.name])
+    )
+    repository = await get_repository(db, name)
+    assert repository is not None
+    return repository
 
 
 async def resolve_manifest(
