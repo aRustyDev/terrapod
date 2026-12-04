@@ -35,15 +35,22 @@ function expectedPolicy(env: RegistryEnv, origin: string): Policy | undefined {
 export async function eligibleMirrorManifest(env: RegistryEnv, origin: string, repository: string, digest: string): Promise<boolean> {
   const policy = expectedPolicy(env, origin);
   if (!policy?.require_attestation) return true;
-  const receipt = await env.DB.prepare(`
-    SELECT 1 FROM oci_mirror_attestations a
-    WHERE a.repository=? AND a.status='upstream-publisher' AND a.identity=? AND a.issuer=?
-      AND a.digest IN (
-        SELECT ? UNION ALL SELECT root_digest FROM oci_mirror_manifest_coverage
-        WHERE repository=? AND digest=?
-      ) LIMIT 1
-  `).bind(repository, policy.signer_identity, policy.signer_issuer, digest, repository, digest).first();
-  return receipt !== null;
+  return await env.DB.prepare(mirrorSignerEvidenceSQL).bind(repository, policy.signer_identity, policy.signer_issuer, digest, repository, digest).first() !== null;
+}
+
+// Use the same predicate for reads and the fenced write that moves a tag.
+const mirrorSignerEvidenceSQL = `
+  SELECT 1 FROM oci_mirror_attestations a
+  WHERE a.repository=? AND a.status='upstream-publisher' AND a.identity=? AND a.issuer=?
+    AND a.digest IN (
+      SELECT ? UNION ALL SELECT root_digest FROM oci_mirror_manifest_coverage
+      WHERE repository=? AND digest=?
+    ) LIMIT 1`;
+export function tagEvidenceGuard(env: RegistryEnv, origin: string, repository: string, digest: string) {
+  const policy = expectedPolicy(env, origin);
+  return policy?.require_attestation
+    ? {sql:' AND EXISTS (' + mirrorSignerEvidenceSQL + ')', args:[repository,policy.signer_identity,policy.signer_issuer,digest,repository,digest]}
+    : {sql:'',args:[]};
 }
 
 function verify(bundle: any, digest: string, policy: Policy): Receipt {

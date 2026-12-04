@@ -137,3 +137,54 @@ test('cached tag, digest and HEAD require persisted matching evidence after poli
     assert.equal(calls,before);
   } finally { await mf.dispose(); }
 });
+
+test('warm policy upgrade promotes cached bytes, bypasses stale TTL and preserves an eligible tag on refused refresh', async () => {
+  const root = json(signedIndex.index), digest = hash(root), child = hash(image);
+  const unrelated = json({...JSON.parse(image),annotations:{fixture:'unsigned target'}});
+  const denied = hash(unrelated);
+  const p = {require_attestation:true, signer_identity:signedIndex.identity, signer_issuer:signedIndex.issuer};
+  let latest = root;
+  const paths = [];
+  const {mf,updateBindings} = await workerFixture({bindings:{...bindings(p),OCI_ATTESTATION_POLICIES:'{}'},buildPlugins:[fixtureTrust],serviceBindings:{UPSTREAM:req => {
+    const path = new URL(req.url).pathname;
+    paths.push(path);
+    if (path.endsWith('/manifests/latest')) return new Response(latest,{headers:{'content-type':latest===root?signedIndex.index.mediaType:manifestType}});
+    if (path.endsWith('/manifests/'+digest)) return new Response(root,{headers:{'content-type':signedIndex.index.mediaType}});
+    if (path.endsWith('/manifests/'+denied)) return new Response(unrelated,{headers:{'content-type':manifestType}});
+    return transport(digest,signedIndex.bundle)(req);
+  }}});
+  try {
+    const get = (ref,method='GET') => mf.dispatchFetch('https://fixture/v2/registry.example/team/image/manifests/'+ref,{method,headers:authorization('reader')});
+    assert.equal((await get('latest')).status,200);
+    assert.equal((await get(denied)).status,200);
+    let db=await mf.getD1Database('DB');
+    await db.batch([db.prepare('DELETE FROM oci_mirror_attestations'),db.prepare('DELETE FROM oci_mirror_manifest_coverage')]);
+    await updateBindings({...bindings(p),OCI_MIRROR_TAG_TTL_SECONDS:'86400'});
+    db=await mf.getD1Database('DB');
+    paths.length=0;
+    assert.equal((await get('latest','HEAD')).status,200);
+    assert.ok(paths.some(s=>s.endsWith('/manifests/latest')));
+    assert.ok(paths.some(s=>s.endsWith('/referrers/'+digest)));
+    assert.ok(!paths.some(s=>s.endsWith('/manifests/'+child) || s.endsWith('/manifests/'+digest) || s.endsWith('/blobs/'+hash(config))));
+    assert.equal((await db.prepare('SELECT root_digest FROM oci_mirror_manifest_coverage WHERE digest=?').bind(child).first()).root_digest,digest);
+
+    // A rotated signer policy can restore a child through its signed ancestor.
+    await db.prepare("UPDATE oci_mirror_attestations SET issuer='previous issuer' WHERE digest=?").bind(digest).run();
+    paths.length=0;
+    assert.equal((await get(child)).status,200);
+    assert.ok(paths.some(s=>s.endsWith('/referrers/'+digest)));
+    assert.equal((await db.prepare('SELECT issuer FROM oci_mirror_attestations WHERE digest=?').bind(digest).first()).issuer,p.signer_issuer);
+
+    latest=unrelated;
+    await db.prepare('UPDATE oci_mirror_tag_refreshes SET checked_at=0').run();
+    paths.length=0;
+    assert.equal((await get('latest')).headers.get('docker-content-digest'),digest);
+    assert.ok(paths.some(s=>s.endsWith('/referrers/'+denied)));
+    assert.equal((await db.prepare("SELECT digest FROM oci_tags WHERE tag='latest'").first()).digest,digest);
+    await updateBindings({...bindings(p),CACHE_ONLY:'true'});
+    const count=paths.length;
+    assert.equal((await get(child,'HEAD')).status,200);
+    assert.equal((await get(denied,'HEAD')).status,404);
+    assert.equal(paths.length,count);
+  } finally { await mf.dispose(); }
+});

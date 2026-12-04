@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { principal, stageBody, downloadURL, sealed, type RegistryEnv } from './core';
-import { mirrorAttestor, eligibleMirrorManifest } from './oci-attestation';
+import { mirrorAttestor, eligibleMirrorManifest, tagEvidenceGuard } from './oci-attestation';
 import { ociUpstream } from './oci-upstream';
 
 const API = { 'Docker-Distribution-API-Version': 'registry/2.0' };
@@ -264,6 +265,64 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string, pr
   }
 }
 
+// Rebuild legacy index ancestry from digest-checked local manifests. Image layers
+// were verified on admission and do not need to be downloaded again.
+async function cachedDescendants(env: RegistryEnv, repository: string, root: string): Promise<string[]> {
+  const seen = new Map<string, Row>();
+  let budget = 8 * 1024 * 1024;
+  async function visit(digest: string, depth: number, descriptor?: {size:number; mediaType:string}) {
+    const known = seen.get(digest);
+    if (!known && (depth > 8 || seen.size >= 256)) throw new Error('Cached index exceeds traversal budget');
+    const row = known ?? await first(env,'SELECT size,media_type,object_key FROM oci_manifests WHERE repository=? AND digest=?',repository,digest);
+    if (!row || (descriptor && (descriptor.size !== row.size || descriptor.mediaType !== row.media_type))) throw new Error('Cached index descriptor mismatch');
+    if (known) return;
+    seen.set(digest,row);
+    if (row.media_type === 'application/vnd.oci.image.manifest.v1+json') return;
+    if (row.media_type !== 'application/vnd.oci.image.index.v1+json' || row.size > MAX_MANIFEST || row.size > budget) throw new Error('Unsupported cached index');
+    const obj = await env.ARTIFACTS.get(row.object_key);
+    if (!obj || obj.size !== row.size) throw new Error('Cached index unavailable');
+    budget -= obj.size;
+    const bytes = await obj.arrayBuffer();
+    if ('sha256:' + createHash('sha256').update(new Uint8Array(bytes)).digest('hex') !== digest) throw new Error('Cached index digest mismatch');
+    const index = JSON.parse(new TextDecoder().decode(bytes));
+    if (index.schemaVersion !== 2 || !Array.isArray(index.manifests) || index.manifests.length > 127) throw new Error('Invalid cached index');
+    for (const d of index.manifests) {
+      if (!d || !digestRE.test(d.digest) || !Number.isSafeInteger(d.size)) throw new Error('Invalid cached descriptor');
+      await visit(d.digest,depth+1,d);
+    }
+  }
+  await visit(root,0);
+  seen.delete(root);
+  return [...seen.keys()];
+}
+
+async function qualifyCached(env: RegistryEnv, repository: string, origin: string, digest: string): Promise<boolean> {
+  if (await eligibleMirrorManifest(env,origin,repository,digest)) return true;
+  if (sealed(env)) return false;
+  const allowed = mirrorOrigin(env,repository);
+  if (!allowed || allowed.origin !== origin) return false;
+  const remote = repository.split('/').slice(1).join('/');
+  const attest = mirrorAttestor(env,allowed,remote,ociUpstream(env,allowed,remote));
+  const parents = await all(env,'SELECT root_digest FROM oci_mirror_manifest_coverage WHERE repository=? AND digest=? ORDER BY root_digest LIMIT 4',repository,digest);
+  for (const root of [digest,...parents.map(r => r.root_digest)]) {
+    try {
+      const receipt = await attest(root);
+      if (receipt.status !== 'upstream-publisher') continue;
+      const descendants = await cachedDescendants(env,repository,root);
+      if (root !== digest && !descendants.includes(digest)) continue;
+      await env.DB.batch([
+        env.DB.prepare(`INSERT INTO oci_mirror_attestations(repository,digest,status,identity,issuer,predicate)
+          VALUES (?,?,?,?,?,?) ON CONFLICT(repository,digest) DO UPDATE SET
+          status=excluded.status,identity=excluded.identity,issuer=excluded.issuer,predicate=excluded.predicate`)
+          .bind(repository,root,receipt.status,receipt.identity,receipt.issuer,receipt.predicate),
+        ...descendants.map(child => env.DB.prepare('INSERT OR IGNORE INTO oci_mirror_manifest_coverage(repository,digest,root_digest) VALUES(?,?,?)').bind(repository,child,root)),
+      ]);
+      return await eligibleMirrorManifest(env,origin,repository,digest);
+    } catch { /* Another signed root may cover this immutable digest. */ }
+  }
+  return false;
+}
+
 // A refresh token fences concurrent tag lookups: an earlier response cannot
 // replace a tag after a later lookup has started.
 async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<void> {
@@ -275,7 +334,7 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
   const rawTTL = (env as RegistryEnv & { OCI_MIRROR_TAG_TTL_SECONDS?: string }).OCI_MIRROR_TAG_TTL_SECONDS;
   const ttl = rawTTL === undefined ? 86400 : Number(rawTTL);
   if (!Number.isSafeInteger(ttl) || ttl < 0) fail(400,'UNSUPPORTED','invalid OCI mirror tag TTL');
-  if (previous) {
+  if (previous && await eligibleMirrorManifest(env,origin.origin,name,previous.digest)) {
     if (ttl === 0) return;
     const refresh = await first(env,'SELECT checked_at FROM oci_mirror_tag_refreshes WHERE repository=? AND tag=?',name,tag);
     if (refresh && Date.now() - refresh.checked_at < ttl * 1000) return;
@@ -294,7 +353,9 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
     if (advertised && advertised !== digest) fail(400,'DIGEST_INVALID','upstream tag digest does not match its body');
     const present = await first(env,'SELECT digest FROM oci_manifests WHERE repository=? AND digest=?',name,digest);
     if (!present) await mirrorManifest(env,name,digest,staged.size);
-    await env.DB.prepare("INSERT INTO oci_tags(repository,tag,digest) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM oci_manifests WHERE repository=? AND digest=?) AND EXISTS (SELECT 1 FROM oci_mirror_tag_refreshes WHERE repository=? AND tag=? AND token=?) ON CONFLICT(repository,tag) DO UPDATE SET digest=excluded.digest").bind(name,tag,digest,name,digest,name,tag,token).run();
+    else if (!await qualifyCached(env,name,origin.origin,digest)) fail(404,'MANIFEST_UNKNOWN','tag target has no evidence from the required publisher');
+    const guard = tagEvidenceGuard(env,origin.origin,name,digest);
+    await env.DB.prepare("INSERT INTO oci_tags(repository,tag,digest) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM oci_manifests WHERE repository=? AND digest=?) AND EXISTS (SELECT 1 FROM oci_mirror_tag_refreshes WHERE repository=? AND tag=? AND token=?)" + guard.sql + " ON CONFLICT(repository,tag) DO UPDATE SET digest=excluded.digest").bind(name,tag,digest,name,digest,name,tag,token,...guard.args).run();
   } catch (e) {
     // A known tag remains useful during upstream failures or failed verification.
     if (!previous) throw e;
@@ -427,7 +488,7 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
       }
       const manifest = await first(env, 'SELECT m.* FROM oci_manifests m WHERE m.repository=? AND m.digest=COALESCE((SELECT digest FROM oci_tags WHERE repository=? AND tag=?),?)', name,name,ref,ref);
       if (!manifest) fail(404, 'MANIFEST_UNKNOWN', 'manifest unknown to registry');
-      if (mirror && (method === 'GET' || method === 'HEAD') && !await eligibleMirrorManifest(env, mirror.origin, name, manifest.digest)) {
+      if (mirror && (method === 'GET' || method === 'HEAD') && !await qualifyCached(env, name, mirror.origin, manifest.digest)) {
         fail(404, 'MANIFEST_UNKNOWN', 'cached manifest has no evidence from the required publisher');
       }
       if (method === 'DELETE') {
