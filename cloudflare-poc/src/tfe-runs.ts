@@ -178,31 +178,35 @@ export async function tfeLogRoute(request: Request, env: ControlEnv, path: strin
   }
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let remaining = 0;
+  async function openNextRange(): Promise<void> {
+    const { segment, count, offset: rangeOffset } = ranges.shift()!;
+    const stored = await env.ARTIFACTS.get(segment.key,
+      segment.transferID ? undefined : { range: { offset: rangeOffset, length: count } });
+    if (!stored) throw new HttpError(503, "Log content is unavailable");
+    let stream = stored.body;
+    if (segment.transferID) {
+      const transfer = await env.DB.prepare(
+        "SELECT wrapped_key FROM upstream_artifact_transfers WHERE id=? AND run_id=? AND committed_at IS NOT NULL",
+      ).bind(segment.transferID, id).first<{ wrapped_key: string }>();
+      if (!transfer) { await stream.cancel(); throw new HttpError(503, "Log key is unavailable"); }
+      const response = await env.BROKER.fetch("https://broker/unwrap", {
+        method: "POST", body: JSON.stringify({ context: segment.transferID, wrapped: transfer.wrapped_key }),
+      });
+      if (!response.ok) { await stream.cancel(); throw new HttpError(503, "Log key broker unavailable"); }
+      const key = await response.json<{ key: string }>();
+      stream = plaintext(stream, key.key, segment.size);
+    }
+    reader = stream.getReader();
+    skip = segment.transferID ? rangeOffset : 0;
+    remaining = count;
+  }
+  // Open the first selected range before returning headers so missing content
+  // or a failed key broker is still reported as an HTTP error.
+  if (ranges.length) await openNextRange();
   const framed = new ReadableStream<Uint8Array>({
     async pull(controller) {
       if (prefix) { prefix = false; controller.enqueue(new Uint8Array([2])); return; }
-      if (!reader && ranges.length) {
-        const { segment, count, offset: rangeOffset } = ranges.shift()!;
-        const stored = await env.ARTIFACTS.get(segment.key,
-          segment.transferID ? undefined : { range: { offset: rangeOffset, length: count } });
-        if (!stored) throw new HttpError(503, "Log content is unavailable");
-        let stream = stored.body;
-        if (segment.transferID) {
-          const transfer = await env.DB.prepare(
-            "SELECT wrapped_key FROM upstream_artifact_transfers WHERE id=? AND run_id=? AND committed_at IS NOT NULL",
-          ).bind(segment.transferID, id).first<{ wrapped_key: string }>();
-          if (!transfer) { await stream.cancel(); throw new HttpError(503, "Log key is unavailable"); }
-          const response = await env.BROKER.fetch("https://broker/unwrap", {
-            method: "POST", body: JSON.stringify({ context: segment.transferID, wrapped: transfer.wrapped_key }),
-          });
-          if (!response.ok) { await stream.cancel(); throw new HttpError(503, "Log key broker unavailable"); }
-          const key = await response.json<{ key: string }>();
-          stream = plaintext(stream, key.key, segment.size);
-        }
-        reader = stream.getReader();
-        skip = segment.transferID ? rangeOffset : 0;
-        remaining = count;
-      }
+      if (!reader && ranges.length) await openNextRange();
       if (reader) {
         for (;;) {
           const next = await reader.read();
