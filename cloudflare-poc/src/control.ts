@@ -200,7 +200,9 @@ function workspaceAllowed(who: Actor, workspaceID: string): void {
 }
 
 function permitted(who: Actor, workspaceID: string, capability: string): boolean {
-  return !who.grants || Boolean(who.grants.get(workspaceID)?.has(capability));
+  const grants = who.grants?.get(workspaceID);
+  return !who.grants || Boolean(grants?.has(capability) || (capability === "state:read-metadata" &&
+    grants?.has("state:read")));
 }
 
 function requireCapability(who: Actor, workspaceID: string, capability: string): void {
@@ -396,16 +398,51 @@ async function broker(env: ControlEnv, action: "wrap" | "unwrap", context: strin
   return response.json<{ key: string; wrapped?: string }>();
 }
 
+// Output reads are bounded independently of raw state downloads to keep parsing
+// within the Worker memory budget. The committed D1 row selects the object.
+async function openState(env: ControlEnv, sv: StateVersion): Promise<ReadableStream<Uint8Array>> {
+  if (!sv.committed_at || !sv.object_key || !sv.upload_id || !sv.plain_size) throw new HttpError(404, "State content not found");
+  const transfer = await getTransfer(env, sv.upload_id, sv.id);
+  const object = await env.STATE.get(sv.object_key);
+  if (!object) throw new HttpError(503, "Committed state content is unavailable");
+  const { key } = await broker(env, "unwrap", transfer.id, transfer.wrapped_key);
+  return plaintext(object.body, key, sv.plain_size);
+}
+
+async function stateOutputs(env: ControlEnv, sv: StateVersion): Promise<Array<{ name: string; attributes: Record<string, unknown> }>> {
+  const limit = 16 * 1024 * 1024;
+  if (!sv.committed_at || !sv.object_key || !sv.upload_id || !sv.plain_size) throw new HttpError(404, "State content not found");
+  if (sv.plain_size > limit) throw new HttpError(413, "State is too large to read outputs");
+  let document: unknown;
+  try { document = JSON.parse(await new Response(await openState(env, sv)).text()); }
+  catch { throw new HttpError(503, "State content is invalid"); }
+  if (!document || typeof document !== "object" || Array.isArray(document)) throw new HttpError(503, "State content is invalid");
+  const outputs = (document as Record<string, unknown>).outputs;
+  if (outputs === undefined || outputs === null) return [];
+  if (typeof outputs !== "object" || Array.isArray(outputs)) throw new HttpError(503, "State outputs are invalid");
+  return Object.entries(outputs).sort(([a], [b]) => a.localeCompare(b)).map(([name, raw]) => {
+    if (!/^[^/\s]+$/.test(name)) throw new HttpError(503, "State output name is invalid");
+    const entry: Record<string, unknown> = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? raw as Record<string, unknown> : { value: raw };
+    const detailed = entry.type ?? null;
+    const head = typeof detailed === "string" ? detailed : Array.isArray(detailed) && typeof detailed[0] === "string" ? detailed[0] : "";
+    const coarse: Record<string, string> = { list: "array", set: "array", tuple: "array", object: "object", map: "object" };
+    return { name, attributes: { name, sensitive: Boolean(entry.sensitive), type: coarse[head] ?? head, "detailed-type": detailed, value: entry.value ?? null } };
+  });
+}
+
+function outputResource(sv: StateVersion, output: { name: string; attributes: Record<string, unknown> }, reveal: boolean) {
+  const attrs = { ...output.attributes };
+  if (!reveal && attrs.sensitive) delete attrs.value;
+  return resource("state-version-outputs", `wsout-${sv.id.slice(3)}:${output.name}`, attrs);
+}
+
 async function download(request: Request, env: ControlEnv, sv: StateVersion): Promise<Response> {
   const ticket = new URL(request.url).searchParams.get("token");
   if (ticket) verifyGrant(env, "download", sv.id, ticket);
   else requireCapability(await actor(request, env), sv.workspace_id, "state:read");
   if (!sv.object_key || !sv.upload_id || !sv.plain_size) throw new HttpError(404, "State content not found");
-  const transfer = await getTransfer(env, sv.upload_id, sv.id);
-  const object = await env.STATE.get(sv.object_key);
-  if (!object) throw new HttpError(503, "Committed state content is unavailable");
-  const { key } = await broker(env, "unwrap", transfer.id, transfer.wrapped_key);
-  return new Response(plaintext(object.body, key, sv.plain_size), {
+  return new Response(await openState(env, sv), {
     headers: {
       "content-type": "application/octet-stream",
       "content-length": String(sv.plain_size),
@@ -744,6 +781,22 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
     requireCapability(who, ws.id, "config:upload");
     return createConfigurationVersion(request, env, ws.id, who.id, who.identityTokenHash);
   }
+  if (path[2] === "current-state-version-outputs" && request.method === "GET" && /^\/api\/(?:tfe\/v2|v2)\//.test(new URL(request.url).pathname)) {
+    requireCapability(who, ws.id, "state:read-metadata");
+    if (!ws.latest_version) throw new HttpError(404, "No state version");
+    const sv = await version(env, ws.latest_version);
+    if (sv.workspace_id !== ws.id) throw new HttpError(404, "State version not found");
+    const items = (await stateOutputs(env, sv)).map(output => outputResource(sv, output, false));
+    const params = new URL(request.url).searchParams;
+    const requestedSize = Number(params.get("page[size]"));
+    const paged = Number.isSafeInteger(requestedSize) && requestedSize > 0;
+    const size = paged ? Math.min(requestedSize, 100) : Math.max(items.length, 1);
+    const requestedPage = Number(params.get("page[number]"));
+    const page = paged && Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    return json({ data: items.slice((page - 1) * size, page * size), meta: { pagination: {
+      "current-page": page, "page-size": size, "total-count": items.length, "total-pages": paged ? Math.ceil(items.length / size) : 1,
+    } } });
+  }
   if (path[2] === "current-state-version" && request.method === "GET") {
     requireCapability(who, ws.id, "state:read");
     if (!ws.latest_version) throw new HttpError(404, "No state version");
@@ -1063,7 +1116,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
     if (!principal) throw new HttpError(404, "Identity not found");
     const ws = await workspace(env, who, path[3]);
     const allowed = new Set(["workspace:read", "workspace:write", "workspace:delete", "workspace:lock", "workspace:force-unlock",
-      "state:read", "state:write", "state:delete", "config:read", "config:upload", "run:read", "run:plan", "run:apply", "run:apply-destroy", "run:cancel"]);
+      "state:read", "state:read-metadata", "state:write", "state:delete", "config:read", "config:upload", "run:read", "run:plan", "run:apply", "run:apply-destroy", "run:cancel"]);
     if (request.method === "PUT") {
       const input = await body(request);
       if (!Array.isArray(input.capabilities) || input.capabilities.length > allowed.size ||
@@ -1255,6 +1308,18 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
     return json({ data: workspaceResource(ws, who, request) });
   }
   if (path[0] === "workspaces" && path[1]) return workspaceRoutes(request, env, who, path);
+  if (!native && path[0] === "state-version-outputs" && path.length === 2 && request.method === "GET") {
+    let outputID: string;
+    try { outputID = decodeURIComponent(path[1]); } catch { throw new HttpError(404, "State version output not found"); }
+    const match = /^wsout-([a-f0-9-]{36}):([^/\s]+)$/.exec(outputID);
+    if (!match) throw new HttpError(404, "State version output not found");
+    const sv = await version(env, `sv-${match[1]}`);
+    if (who.run) throw new HttpError(403, "Workspace capability required");
+    requireCapability(who, sv.workspace_id, "state:read");
+    const output = (await stateOutputs(env, sv)).find(item => item.name === match[2]);
+    if (!output) throw new HttpError(404, "State version output not found");
+    return json({ data: outputResource(sv, output, true) });
+  }
   if (path[0] === "state-versions" && path.length === 2 && request.method === "GET") {
     const sv = await version(env, path[1]);
     requireCapability(who, sv.workspace_id, "state:read");
