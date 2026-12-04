@@ -225,6 +225,7 @@ function fixture(serial, lineage = "test-lineage", extra = "") {
 }
 
 function reserve(id, bytes, serial, lineage = "test-lineage", token = admin) {
+  // TFE requires an MD5 wire checksum for these synthetic state bytes.
   const md5 = createHash("md5").update(bytes).digest("hex");
   return request(api + "/workspaces/" + id + "/state-versions", "POST",
     { data: { type: "state-versions", attributes: { serial, lineage, md5 } } }, token);
@@ -680,7 +681,7 @@ test("rollback streams and encrypts a fresh version, preserves history and conve
 test("write-only identities cannot read historical state through rollback or receive download grants", async () => {
   const ws = await newWorkspace("rollback-write-only", "local");
   assert.equal((await lock(ws)).status, 200);
-  const bytes = fixture(0, "rollback-write-only", "historical-secret");
+  const bytes = fixture(0, "rollback-write-only", "historical-state-sample");
   const pending = await attributes(await reserve(ws, bytes, 0, "rollback-write-only"), 201);
   assert.equal((await upload(pending, bytes)).status, 200);
   const baseline = await current(ws);
@@ -727,7 +728,7 @@ test("rollback rejects revoked read, write and token authorization after encrypt
 test("rollback rechecks state-read immediately before streaming the historical source", async () => {
   const ws = await newWorkspace("rollback-source-read-revoked", "local");
   assert.equal((await lock(ws)).status, 200);
-  const bytes = fixture(0, "rollback-source-read", "historical-secret");
+  const bytes = fixture(0, "rollback-source-read", "historical-state-sample");
   const pending = await attributes(await reserve(ws, bytes, 0, "rollback-source-read"), 201);
   assert.equal((await upload(pending, bytes)).status, 200);
   const baseline = await current(ws);
@@ -750,7 +751,7 @@ test("rollback rechecks state-read immediately before streaming the historical s
 test("rollback receipt cannot issue a download grant after state-read revocation", async () => {
   const ws = await newWorkspace("rollback-receipt-read-revoked", "local");
   assert.equal((await lock(ws)).status, 200);
-  const bytes = fixture(0, "rollback-receipt", "historical-secret");
+  const bytes = fixture(0, "rollback-receipt", "historical-state-sample");
   const pending = await attributes(await reserve(ws, bytes, 0, "rollback-receipt"), 201);
   assert.equal((await upload(pending, bytes)).status, 200);
   const baseline = await current(ws);
