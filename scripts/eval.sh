@@ -134,7 +134,16 @@ up() {
   # of the flaky `k3d image import`), redirect all five images via
   # global.imageRegistry. Empty by default, so a normal `make eval` — which loads
   # images straight into the node — is unaffected.
-  local reg_args=()
+  local reg_args=() image key
+  # CI loads images under the publishing namespace, which can differ from
+  # the chart defaults on a fork. Use those same names for kind and k3d.
+  if [[ -n "${TERRAPOD_EVAL_IMAGE_NAMESPACE:-}" ]]; then
+    for image in api web migrations listener runner; do
+      key="$image"
+      if [[ "$image" == runner ]]; then key=runners; fi
+      reg_args+=(--set-string "${key}.image.repository=${TERRAPOD_EVAL_IMAGE_NAMESPACE}/terrapod-${image}")
+    done
+  fi
   if [[ -n "${TERRAPOD_EVAL_IMAGE_REGISTRY:-}" ]]; then
     reg_args+=(--set "global.imageRegistry=${TERRAPOD_EVAL_IMAGE_REGISTRY}")
   fi
