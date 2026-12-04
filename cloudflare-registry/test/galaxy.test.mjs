@@ -15,3 +15,31 @@ test('Galaxy v3 discovery and verified artifact admission',async t=>{
  const count=calls; assert.equal((await mf.dispatchFetch(detail.download_url,{headers,redirect:'manual'})).status,302); assert.equal(calls,count);
 });
 test('sealed Galaxy miss never accesses upstream',async t=>{let calls=0;const {mf}=await workerFixture({entry:'test/galaxy-worker.ts',serviceBindings:{UPSTREAM:()=>{calls++;return new Response('bad');}}}); t.after(()=>mf.dispose()); const r=await mf.dispatchFetch('https://test/api/v1/package-cache/galaxy/v3/collections/acme/example/versions/1.0.0/',{headers:authorization('reader')}); assert.equal(r.status,404); assert.equal(calls,0);});
+
+test('public Galaxy follows its artifact CDN without widening redirect access', async t => {
+ const galaxy = 'https://galaxy.ansible.com', cdn = 'https://ansible-galaxy-ng.s3.dualstack.us-east-1.amazonaws.com';
+ const body = 'verified collection', sha256 = createHash('sha256').update(body).digest('hex');
+ let destination = 'https://unrelated.example/archive';
+ const calls = [];
+ const { mf } = await workerFixture({ entry: 'test/galaxy-worker.ts',
+  bindings: { CACHE_ONLY:'false', UPSTREAMS: `${galaxy},${cdn},https://unrelated.example` },
+  serviceBindings: { UPSTREAM: request => {
+   const url = new URL(request.url);
+   calls.push(url.origin + url.pathname);
+   if (url.origin === cdn) return new Response(body);
+   if (url.pathname === '/artifact') return Response.redirect(destination, 302);
+   return Response.json({ artifact: { sha256 }, download_url: galaxy + '/artifact' });
+  } },
+ });
+ t.after(() => mf.dispose());
+ const url = 'https://test/api/v1/package-cache/galaxy/v3/collections/acme/example/versions/1.0.0/download/acme-example-1.0.0.tar.gz';
+ const fetch = () => mf.dispatchFetch(url, { headers: authorization('reader'), redirect:'manual' });
+ assert.equal((await fetch()).status, 502);
+ assert.ok(calls[0].includes('/collections/index/'));
+ assert.equal(calls.some(call => call.startsWith('https://unrelated.example')), false);
+ destination = cdn + '/archive';
+ const artifact = await fetch();
+ assert.equal(artifact.status, 302);
+ assert.equal(new URL(artifact.headers.get('location')).origin, 'https://test');
+ assert.equal(await (await mf.dispatchFetch(artifact.headers.get('location'))).text(), body);
+});

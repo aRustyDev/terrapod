@@ -108,3 +108,11 @@ test('NuGet rejects mismatched package hashes', async () => {
   assert.equal((await call('nuget/flat/foo/1.0.0/foo.1.0.0.nupkg')).status, 502);
   assert.equal(objects.size, 0);
 });
+
+test('NuGet receives a Basic challenge before making authenticated requests', async () => {
+  const { call, calls } = setup();
+  const response = await call('nuget/index.json', false);
+  assert.equal(response.status, 401);
+  assert.match(response.headers.get('www-authenticate'), /^Basic /);
+  assert.equal(calls.length, 0);
+});
