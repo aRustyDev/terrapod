@@ -12,9 +12,9 @@ for(const tool of ['terraform','tofu']) test(`${tool} verifies upstream signatur
  // The HTTP route must reject this valid signature from an unpinned key.
  assert.equal((await mf.dispatchFetch(path,{headers:authorization('reader'),redirect:'manual'})).status,422);
  assert.equal(await db.prepare('SELECT count(*) AS n FROM binary_upstream_versions').first('n'),0);
- const acquire=()=>mf.dispatchFetch('https://test/test/acquire',{method:'POST',body:JSON.stringify({tool,version:'1.2.3',os:'linux',arch:'amd64',key:publicKey})});
+ const acquire=(ambiguous=false)=>mf.dispatchFetch('https://test/test/acquire',{method:'POST',body:JSON.stringify({tool,version:'1.2.3',os:'linux',arch:'amd64',key:publicKey,ambiguous})});
  bad=true; assert.equal((await acquire()).status,400); assert.equal(await db.prepare('SELECT count(*) AS n FROM binary_upstream_platforms').first('n'),0);
- bad=false; assert.equal((await acquire()).status,200);
+ bad=false; assert.equal((await acquire(true)).status,200);
  assert.deepEqual((await (await mf.dispatchFetch(`https://test/api/v1/binary-cache/versions?tool=${tool}`,{headers:authorization('reader')})).json()).data,['1.2.11','1.2.3']);
  const prior=count, response=await mf.dispatchFetch(path,{headers:authorization('reader'),redirect:'manual'}); assert.equal(response.status,302); assert.deepEqual(Buffer.from(await (await mf.dispatchFetch(response.headers.get('location'))).arrayBuffer()),data); assert.equal(count,prior);
  assert.equal(await (await mf.dispatchFetch(`https://test/api/v1/binary-cache/${tool}/1.2.3/sha256sums`,{headers:authorization('reader')})).text(),manifest);
