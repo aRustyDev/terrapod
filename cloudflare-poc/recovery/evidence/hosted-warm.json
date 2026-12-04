@@ -1,0 +1,12 @@
+{
+  "scenario": "warm",
+  "environment": "hosted-cloudflare-with-loopback-gateway",
+  "fault": "canonical fixture route unavailable",
+  "recoveredSequence": 7,
+  "rpoMs": 2254,
+  "rtoMs": 4798,
+  "missingAcknowledged": [],
+  "missingReconciled": [],
+  "rpoStatus": "pass",
+  "rtoStatus": "pass"
+}
