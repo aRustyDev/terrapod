@@ -22,7 +22,7 @@ jobs:
           docker buildx build --platform linux/amd64 --provenance=false --sbom=false
           --output type=oci,dest=runner-image.tar cloudflare-registry/runner-fixture &&
           sha256sum runner-image.tar > runner-image.tar.sha256
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: registry-runner-image
           path: |

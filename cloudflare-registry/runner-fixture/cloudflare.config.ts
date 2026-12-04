@@ -9,7 +9,12 @@ export default defineConfig(() => {
   if (!/^https:\/\/terrapod-registry-[a-f0-9]{12,20}\.[a-z0-9-]+\.workers\.dev$/.test(registry)) {
     throw new Error('TP_REGISTRY_RUNNER_ORIGIN must point at a dedicated registry fixture');
   }
-  const runner = defineContainer({ name, image: { dockerfile: './Dockerfile' }, instanceType: 'basic', maxInstances: 1 });
+  const reference = process.env.TP_REGISTRY_RUNNER_IMAGE;
+  if (reference && !new RegExp(`^registry\\.cloudflare\\.com/[a-f0-9]{32}/${name}@sha256:[a-f0-9]{64}$`).test(reference)) {
+    throw new Error('TP_REGISTRY_RUNNER_IMAGE must be a digest in the dedicated fixture repository');
+  }
+  const image = reference ? { reference } : { dockerfile: './Dockerfile' };
+  const runner = defineContainer({ name, image, instanceType: 'basic', maxInstances: 1 });
   return {
     containers: [runner],
     worker: {
