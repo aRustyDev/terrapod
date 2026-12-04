@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { rootOutputs } from "./state-output-stream";
 import { AwsClient } from "aws4fetch";
 import { encryptedSize, plaintext } from "./envelope";
 import { body, equalSecret, hash, HttpError, integer, json, now, record, requireBearer, string } from "./http";
@@ -410,19 +411,18 @@ async function openState(env: ControlEnv, sv: StateVersion): Promise<ReadableStr
 }
 
 async function stateOutputs(env: ControlEnv, sv: StateVersion): Promise<Array<{ name: string; attributes: Record<string, unknown> }>> {
-  const limit = 16 * 1024 * 1024;
   if (!sv.committed_at || !sv.object_key || !sv.upload_id || !sv.plain_size) throw new HttpError(404, "State content not found");
-  if (sv.plain_size > limit) throw new HttpError(413, "State is too large to read outputs");
-  let document: unknown;
-  try { document = JSON.parse(await new Response(await openState(env, sv)).text()); }
-  catch { throw new HttpError(503, "State content is invalid"); }
-  if (!document || typeof document !== "object" || Array.isArray(document)) throw new HttpError(503, "State content is invalid");
-  const outputs = (document as Record<string, unknown>).outputs;
+  const outputs = await rootOutputs(await openState(env, sv));
   if (outputs === undefined || outputs === null) return [];
-  if (typeof outputs !== "object" || Array.isArray(outputs)) throw new HttpError(503, "State outputs are invalid");
-  return Object.entries(outputs).sort(([a], [b]) => a.localeCompare(b)).map(([name, raw]) => {
+  if (typeof outputs !== "object" || Array.isArray(outputs) || JSON.isRawJSON(outputs)) throw new HttpError(503, "State outputs are invalid");
+  return Object.entries(outputs).sort(([a], [b]) => {
+    const left = Array.from(a, c => c.codePointAt(0)!);
+    const right = Array.from(b, c => c.codePointAt(0)!);
+    for (let i = 0; i < Math.min(left.length, right.length); i++) if (left[i] !== right[i]) return left[i] - right[i];
+    return left.length - right.length;
+  }).map(([name, raw]) => {
     if (!/^[^/\s]+$/.test(name)) throw new HttpError(503, "State output name is invalid");
-    const entry: Record<string, unknown> = raw && typeof raw === "object" && !Array.isArray(raw)
+    const entry: Record<string, unknown> = raw && typeof raw === "object" && !Array.isArray(raw) && !JSON.isRawJSON(raw)
       ? raw as Record<string, unknown> : { value: raw };
     const detailed = entry.type ?? null;
     const head = typeof detailed === "string" ? detailed : Array.isArray(detailed) && typeof detailed[0] === "string" ? detailed[0] : "";

@@ -246,8 +246,8 @@ async function current(id, token = admin) {
 test("output collection and reveal enforce separate grants", async () => {
   const ws = await newWorkspace("output-grants", "local");
   const bytes = JSON.stringify({ version: 4, serial: 1, lineage: "test-lineage", resources: [], outputs: {
-    "éclair": { value: "bonjour", type: "string" }, untyped: { value: 7 }, greeting: { value: "hello", type: "string" }, token: { value: "secret-value", type: "string", sensitive: true },
-  } });
+    "éclair": { value: "bonjour", type: "string" }, big: { value: { nested: "NUMBER_PLACEHOLDER" }, type: ["object", { nested: "number" }] }, untyped: { value: 7 }, greeting: { value: "hello", type: "string" }, token: { value: "secret-value", type: "string", sensitive: true },
+  }, padding: "x".repeat(17 * 1024 * 1024) }).replace('"NUMBER_PLACEHOLDER"', "9007199254740993");
   assert.equal((await lock(ws)).status, 200);
   const sv = await attributes(await reserve(ws, bytes, 1), 201);
   assert.equal((await upload(sv, bytes)).status, 200);
@@ -264,6 +264,7 @@ test("output collection and reveal enforce separate grants", async () => {
   const text = await response.text();
   assert.equal(response.status, 200, text);
   assert.ok(!text.includes("secret-value"));
+  assert.ok(text.includes("9007199254740993"), "number lexemes must survive output serialization");
   const outputs = JSON.parse(text).data;
   assert.equal(outputs.find(o => o.attributes.name === "greeting").attributes.value, "hello");
   assert.equal(outputs.find(o => o.attributes.name === "untyped").attributes["detailed-type"], null);
@@ -279,6 +280,13 @@ test("output collection and reveal enforce separate grants", async () => {
   assert.equal(reveal.attributes.value, "secret-value");
   const unicode = outputs.find(o => o.attributes.name === "éclair");
   assert.equal((await attributes(await request(api + "/state-version-outputs/" + encodeURIComponent(unicode.id), "GET", undefined, token), 200)).attributes.value, "bonjour");
+  const row = await db.prepare("SELECT object_key FROM state_versions WHERE id=?").bind(sv.id).first();
+  const encrypted = new Uint8Array(await (await storage.get(row.object_key)).arrayBuffer());
+  const corrupted = encrypted.slice(); corrupted[corrupted.length - 1] ^= 1;
+  await storage.put(row.object_key, corrupted);
+  assert.equal((await request(collection, "GET", undefined, token)).status, 503);
+  await storage.put(row.object_key, encrypted.subarray(0, encrypted.length - 1));
+  assert.equal((await request(collection, "GET", undefined, token)).status, 503);
 });
 
 test("pinned provider and MCP workflow probes", { skip: !process.env.TP_CLIENT_BIN_DIR }, async () => {
