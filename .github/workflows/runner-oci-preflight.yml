@@ -1,0 +1,47 @@
+name: Runner OCI preflight
+
+on:
+  push:
+    branches: [codex/sops-pr-ansible-oci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'aRustyDev/terrapod'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: c2c0d3beede1df6da2e86c955352efc0bd26dca5
+          persist-credentials: false
+
+      - name: Verify source revision
+        run: |
+          test "$(git rev-parse HEAD)" = c2c0d3beede1df6da2e86c955352efc0bd26dca5
+          git rev-parse HEAD > "$RUNNER_TEMP/source-sha.txt"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build OCI archive
+        run: |
+          docker buildx build --platform linux/amd64 \
+            --file cloudflare-poc/ansible-runner/Dockerfile \
+            --output "type=oci,dest=$RUNNER_TEMP/runner-amd64.oci.tar" cloudflare-poc/ansible-runner
+          (cd "$RUNNER_TEMP" && sha256sum runner-amd64.oci.tar > SHA256SUMS)
+          cat "$RUNNER_TEMP/source-sha.txt" "$RUNNER_TEMP/SHA256SUMS"
+
+      - name: Upload preflight archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: runner-amd64-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/runner-amd64.oci.tar
+            ${{ runner.temp }}/SHA256SUMS
+            ${{ runner.temp }}/source-sha.txt
+          if-no-files-found: error
+          retention-days: 1
