@@ -30,3 +30,9 @@ async def test_concurrent_first_pushes_share_repository_and_preserve_owner() -> 
         assert (repository.id, repository.owner_email) == first
         assert repository.upstream is None
         assert repository.labels == {}
+
+        mirror = await pullthrough_service.ensure_mirror_repository(
+            db, f"{name}-mirror", "registry.example.test"
+        )
+        assert mirror.upstream == "registry.example.test"
+        assert mirror.labels == {"access": "everyone"}
