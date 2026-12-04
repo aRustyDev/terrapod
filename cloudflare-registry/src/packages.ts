@@ -1,3 +1,4 @@
+import { verifyNpmProvenance, type Provenance } from './provenance';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { HttpError, principal, sealed, upstreamFetch, stageBody, downloadURL, type RegistryEnv } from './core';
@@ -57,7 +58,8 @@ async function artifact(request: Request, env: RegistryEnv, ecosystem: Ecosystem
   if (cached && await env.ARTIFACTS.head(cached.object_key)) return Response.redirect(await downloadURL(request, env, cached.object_key), 302);
   if (sealed(env)) throw new HttpError(404, 'Package file is not cached and the registry is sealed');
   const doc = await document(env, ecosystem, name);
-  const entry = ecosystem === 'pypi' ? pypiEntry(doc, filename) : npmEntries(doc).find(e => e[2] === filename)?.[1];
+  const npmMatch = ecosystem === 'npm' ? npmEntries(doc).find(e => e[2] === filename) : undefined;
+  const entry = ecosystem === 'pypi' ? pypiEntry(doc, filename) : npmMatch?.[1];
   if (!entry) throw new HttpError(404, 'Package file not found');
   const digest = ecosystem === 'pypi' ? { algorithm: 'sha256', value: entry.hashes.sha256.toLowerCase() } : npmDigest(entry);
   if (!digest) throw new HttpError(502, 'Package file has no supported digest');
@@ -70,6 +72,12 @@ async function artifact(request: Request, env: RegistryEnv, ecosystem: Ecosystem
   const stream = upstream.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(chunk, controller) { hash.update(chunk); controller.enqueue(chunk); } }));
   await stageBody(stream, env.ARTIFACTS, key, { maxBytes: 512 * 1024 * 1024, contentType: 'application/octet-stream' });
   if (hash.digest('hex') !== digest.value) { await env.ARTIFACTS.delete(key); throw new HttpError(502, 'Package digest mismatch'); }
+  if (npmMatch) {
+    let provenance: Provenance;
+    try { provenance = await verifyNpmProvenance(env, name, npmMatch[0], entry); }
+    catch (error) { await env.ARTIFACTS.delete(key); throw error; }
+    await env.DB.prepare('INSERT INTO package_provenance (object_key, ecosystem, name, version, status, predicate, mechanism, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').bind(key, 'npm', name, npmMatch[0], provenance.status, provenance.predicate ?? null, provenance.mechanism ?? null, new Date().toISOString()).run();
+  }
   try {
     await env.DB.prepare('INSERT INTO package_files (ecosystem, name, filename, object_key, digest) VALUES (?, ?, ?, ?, ?) ON CONFLICT(ecosystem, name, filename) DO UPDATE SET object_key = excluded.object_key, digest = excluded.digest').bind(ecosystem, name, filename, key, `${digest.algorithm}:${digest.value}`).run();
   } catch (e) { throw e; } // D1 may have committed; retain the private object.
