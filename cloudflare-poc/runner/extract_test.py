@@ -5,7 +5,6 @@ import unittest
 from pathlib import Path
 
 import extract as extraction
-from extract import extract
 
 
 class ExtractTest(unittest.TestCase):
@@ -27,7 +26,7 @@ class ExtractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             archive = self.write_archive(root, [("modules/main.tf", "file", b"test"), ("link", "link", "modules")])
-            extract(archive, root / "work")
+            extraction.extract(archive, root / "work")
             self.assertEqual((root / "work/link/main.tf").read_bytes(), b"test")
 
     def test_traversal_and_links_outside_are_rejected(self):
@@ -35,7 +34,7 @@ class ExtractTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 with self.assertRaises(ValueError):
-                    extract(self.write_archive(root, entries), root / "work")
+                    extraction.extract(self.write_archive(root, entries), root / "work")
 
     def test_corrupt_archive_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,7 +42,7 @@ class ExtractTest(unittest.TestCase):
             archive = root / "bad.tar.gz"
             archive.write_bytes(b"\x1f\x8bgarbage")
             with self.assertRaises((tarfile.TarError, EOFError)):
-                extract(archive, root / "work")
+                extraction.extract(archive, root / "work")
 
     def test_archive_limits_are_enforced_before_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -53,7 +52,7 @@ class ExtractTest(unittest.TestCase):
             extraction.MAX_EXTRACTED_BYTES = 5
             try:
                 with self.assertRaisesRegex(ValueError, "exceeds extraction limits"):
-                    extract(archive, root / "work")
+                    extraction.extract(archive, root / "work")
                 self.assertFalse((root / "work/one").exists())
             finally:
                 extraction.MAX_EXTRACTED_BYTES = previous
