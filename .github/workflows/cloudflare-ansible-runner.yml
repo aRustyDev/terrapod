@@ -1,0 +1,28 @@
+name: Cloudflare Ansible Runner
+
+on:
+  pull_request:
+    paths:
+      - cloudflare-poc/runner/ansible/**
+      - .github/workflows/cloudflare-ansible-runner.yml
+  push:
+    branches: [main]
+    paths:
+      - cloudflare-poc/runner/ansible/**
+      - .github/workflows/cloudflare-ansible-runner.yml
+
+permissions:
+  contents: read
+
+jobs:
+  linux-ssh:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare-poc/runner/ansible
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker build --tag terrapod-ansible-runner-local .
+      - run: docker build -f tests/Dockerfile.ssh-target --tag terrapod-ssh-fixture-local .
+      - run: docker run --rm --network none --entrypoint python3 terrapod-ansible-runner-local -m unittest discover -s /opt/terrapod/tests
+      - run: sh tests/ssh_smoke.sh
