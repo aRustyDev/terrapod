@@ -8,7 +8,7 @@ Run `npm ci`, `npm run typecheck`, and `npm test` from this directory. The tests
 
 ## Isolated staging
 
-Create a new D1 database named `<prefix>-control` and a private R2 bucket named `<prefix>-artifacts`. Supply the new database ID as `TP_ANSIBLE_STAGING_D1` and a `terrapod-ansible-staging-<12 lowercase hex characters>` prefix as `TP_ANSIBLE_STAGING_PREFIX`. Apply the migrations to that database. From `cloudflare-poc/ansible-staging`, run `cf deploy --no-provision --secrets-file <protected-file>` with fresh independent values for `CONFIGURE_POOL_TOKEN` and `CONFIGURE_STAGING_TOKEN`.
+Create a new D1 database named `<prefix>-control` and a private R2 bucket named `<prefix>-artifacts`. Supply the new database ID as `TP_ANSIBLE_STAGING_D1` and a `terrapod-ansible-staging-<12 lowercase hex characters>` prefix as `TP_ANSIBLE_STAGING_PREFIX`. Apply the migrations to that database. From `cloudflare-poc/ansible-staging`, run `npm ci` and then `npx cf deploy --no-provision --secrets-file <protected-file>` with fresh independent values for `CONFIGURE_POOL_TOKEN` and `CONFIGURE_STAGING_TOKEN`.
 
 The staging operator bearer grants access to the synthetic fixtures. The different pool bearer claims work for the dedicated pool and acknowledges termination. The runner uses a lease and workspace fence for archive reads, heartbeats, target receipts, artifacts, and completion. The archive digest identifies the input. The R2 bindings and all operator data routes require authentication. The health endpoint returns an empty response.
 
