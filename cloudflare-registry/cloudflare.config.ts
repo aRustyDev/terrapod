@@ -30,6 +30,7 @@ export default defineConfig(({ mode }) => {
       ...(process.env.TP_REGISTRY_OCI_MIRROR_TAG_TTL_SECONDS === undefined ? {} : {
         OCI_MIRROR_TAG_TTL_SECONDS: bindings.text(process.env.TP_REGISTRY_OCI_MIRROR_TAG_TTL_SECONDS),
       }),
+      ...(process.env.TP_REGISTRY_OCI_AUTH_ENABLED === "true" ? { OCI_UPSTREAM_AUTH: bindings.secret() } : {}),
       BLOCK_UPSTREAM: bindings.text(process.env.TP_REGISTRY_BLOCK_UPSTREAM === "true" ? "true" : "false"),
     },
   } };
