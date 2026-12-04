@@ -2,7 +2,8 @@ import { createHash, X509Certificate } from "node:crypto";
 import { body, HttpError, integer, json, now, string } from "./http";
 import { claimAttempt, privateToken, type Run } from "./runs";
 import type { ControlEnv } from "./control";
-import { renewListener } from "./listener-enrollment";
+import { activeListener, renewListener } from "./listener-enrollment";
+import { claimListenerConfigure, configureJobName, configureListenerPool, configureListenerRun, configureQueued } from "./configure-listener";
 
 interface Listener {
   id: string;
@@ -15,9 +16,6 @@ const uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}";
 const route = new RegExp("^/api/(?:v1|terrapod/v1)/listeners/(listener-" + uuid + ")/(.+)$");
 const runRoute = new RegExp("^runs/(run-" + uuid + ")(?:/(runner-token|job-launched))?$");
 const fingerprintPattern = /^[a-f0-9]{64}$/;
-const activeListener = " EXISTS (SELECT 1 FROM private_listeners l WHERE l.id = ? AND l.revoked = 0 AND" +
-  " ((l.fingerprint = ? AND l.expires_at > unixepoch()) OR EXISTS (SELECT 1 FROM listener_certificates c" +
-  " WHERE c.listener_id = l.id AND c.fingerprint = ? AND c.expires_at > unixepoch())))";
 const clockSkew = 60;
 const encoder = new TextEncoder();
 
@@ -100,7 +98,7 @@ function jobName(run: Run): string {
   return "tprun-" + createHash("sha256").update(run.id.slice(4)).digest("hex").slice(0, 16) + "-" + phase(run);
 }
 
-function streamEvents(env: ControlEnv, listener: Listener, fingerprint: string): Response {
+function streamEvents(env: ControlEnv, listener: Listener, fingerprint: string, configurePool: string | null): Response {
   const closeAt = Date.now() + 25_000;
   const sentCancel = new Set<string>();
   let wasAvailable = false;
@@ -113,7 +111,12 @@ function streamEvents(env: ControlEnv, listener: Listener, fingerprint: string):
       if (Date.now() >= closeAt) return controller.close();
       const authorized=await env.DB.prepare("SELECT 1 WHERE"+activeListener).bind(listener.id,fingerprint,fingerprint).first();
       if (!authorized) return controller.close();
-      const [queued, cancelled] = await Promise.all([
+      const [queued, cancelled] = configurePool ? await Promise.all([
+        configureQueued(env, configurePool),
+        env.DB.prepare("SELECT id, job_name FROM configure_runs WHERE listener_id=? AND listener_pool_id=?" +
+          " AND status IN ('cancelled','failed') AND updated_at>=unixepoch()-1800 ORDER BY updated_at DESC LIMIT 50")
+          .bind(listener.id, configurePool).all<{ id: string; job_name: string | null }>(),
+      ]) : await Promise.all([
         env.DB.prepare(
           "SELECT 1 FROM managed_runs WHERE runner_policy IN ('private', 'either') AND status IN ('queued', 'apply_queued') LIMIT 1",
         ).first(),
@@ -127,7 +130,8 @@ function streamEvents(env: ControlEnv, listener: Listener, fingerprint: string):
       wasAvailable = Boolean(queued);
       for (const run of cancelled.results) {
         if (sentCancel.has(run.id)) continue;
-        payload += emit("cancel_job", { job_name: run.job_name ?? jobName(run), job_namespace: listener.namespace });
+        const name = run.job_name ?? ("runner_policy" in run ? jobName(run) : configureJobName(run.id));
+        payload += emit("cancel_job", { job_name: name, job_namespace: listener.namespace });
         // An unreported Job can appear after the first delete attempt.
         if (run.job_name) sentCancel.add(run.id);
       }
@@ -153,7 +157,18 @@ export async function listenerRoutes(request: Request, env: ControlEnv, path: st
     if (!updated) throw new HttpError(401, "Listener authorization changed");
     return new Response(null, { status: 204 });
   }
-  if (action === "events" && request.method === "GET") return streamEvents(env, listener, fingerprint);
+  const configurePool = await configureListenerPool(env, listener.id);
+  if (configurePool && env.ANSIBLE_CONFIGURE_ENABLED !== "true") {
+    throw new HttpError(409, "Configure agent pool is disabled");
+  }
+  if (action === "events" && request.method === "GET") return streamEvents(env, listener, fingerprint, configurePool);
+  if (configurePool) {
+    const scope = { id: listener.id, namespace: listener.namespace, fingerprint, pool: configurePool };
+    if (action === "runs/next" && request.method === "GET") return claimListenerConfigure(env, scope);
+    const configureRun = runRoute.exec(action);
+    if (!configureRun) throw new HttpError(404, "Configure listener route not found");
+    return configureListenerRun(request, env, scope, "cfg-" + configureRun[1].slice(4), configureRun[2]);
+  }
   if (action === "runs/next" && request.method === "GET") {
     const claimed = await claimAttempt(env, listener.id, null, null, fingerprint);
     if (!claimed) return new Response(null, { status: 204 });

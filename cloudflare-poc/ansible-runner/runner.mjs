@@ -22,6 +22,28 @@ try {
   if (!['EACCES', 'EPERM', 'ENOENT'].includes(error.code)) process.exit(1);
 }
 `;
+const verifyListenerIsolation = `
+const fs = require('node:fs');
+const parent = Number(process.argv[1]);
+if (process.getuid() !== 1000 || process.getgid() !== 1000 || process.ppid !== parent ||
+    'TP_AUTH_TOKEN' in process.env || 'TP_CONFIGURE_RUNNER_TOKEN' in process.env || 'LD_PRELOAD' in process.env) process.exit(1);
+const proc = '/proc/' + parent;
+if (!fs.statSync(proc).isDirectory()) process.exit(1);
+for (const inspect of [
+  () => fs.openSync(proc + '/environ', 'r'),
+  () => fs.openSync(proc + '/mem', 'r'),
+  () => fs.readdirSync(proc + '/fd'),
+  () => fs.readlinkSync(proc + '/root'),
+]) {
+  try {
+    inspect();
+    process.exit(1);
+  } catch (error) {
+    if (!['EACCES', 'EPERM'].includes(error.code)) process.exit(1);
+  }
+}
+`;
+const listenerRunID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 function controlUrl(value, allowLoopback) {
   const url = new URL(value);
@@ -107,16 +129,7 @@ async function execute(base, id, token, config, secrets) {
     await rm(dir, { recursive: true, force: true });
   }
 }
-async function main() {
-  const base = controlUrl(process.env.TP_CONTROL_URL, process.env.TP_ALLOW_HTTP_LOOPBACK);
-  const claimToken = process.env.TP_CONFIGURE_RUNNER_TOKEN;
-  if (!claimToken) throw Error('Missing runner token');
-  const headers = process.env.TP_CONFIGURE_RUN_ID ? { 'x-terrapod-run': process.env.TP_CONFIGURE_RUN_ID } : {};
-  const claim = await request(base, '/internal/configure/claim', claimToken, { method: 'POST', headers });
-  if (claim.status === 204) return;
-  requireStatus(claim, 200);
-  const { id, token } = await claim.json();
-  if (typeof id !== 'string' || !id || typeof token !== 'string' || !token) throw Error('Invalid claim');
+async function runAttempt(base, id, token) {
   const prefix = `/internal/configure/runs/${encodeURIComponent(id)}`;
   let status = 'failed';
   try {
@@ -129,5 +142,31 @@ async function main() {
     status = await execute(base, id, token, await config.json(), credentials);
   } catch { status = 'failed'; }
   if (status) { const response = await request(base, `${prefix}/complete`, token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status }) }); requireStatus(response, 204); }
+}
+async function runListenerJob() {
+  const { TP_PHASE, TP_RUN_ID, TP_API_URL, TP_AUTH_TOKEN } = process.env;
+  const id = `cfg-${TP_RUN_ID}`;
+  const [kind, runID, credential, ...rest] = (TP_AUTH_TOKEN ?? '').split('.');
+  if (TP_PHASE !== 'configure' || !listenerRunID.test(TP_RUN_ID ?? '') ||
+      kind !== 'configurelease' || runID !== id || !credential || rest.length) throw Error('Invalid listener assignment');
+  if (process.platform !== 'linux' || process.getuid() !== 1000 || process.getgid() !== 1000 ||
+      !process.execArgv.includes('--disable-sigusr1') || process.env.TP_ANSIBLE_UNPRIVILEGED === '1') throw Error('Invalid listener isolation');
+  const base = controlUrl(TP_API_URL, process.env.TP_ALLOW_HTTP_LOOPBACK);
+  delete process.env.TP_AUTH_TOKEN;
+  await runFile(process.execPath, ['-e', verifyListenerIsolation, String(process.pid)], { env: {}, timeout });
+  await runAttempt(base, id, TP_AUTH_TOKEN);
+}
+async function main() {
+  if (process.env.TP_CONFIGURE_LISTENER_JOB === '1') return runListenerJob();
+  const base = controlUrl(process.env.TP_CONTROL_URL, process.env.TP_ALLOW_HTTP_LOOPBACK);
+  const claimToken = process.env.TP_CONFIGURE_RUNNER_TOKEN;
+  if (!claimToken) throw Error('Missing runner token');
+  const headers = process.env.TP_CONFIGURE_RUN_ID ? { 'x-terrapod-run': process.env.TP_CONFIGURE_RUN_ID } : {};
+  const claim = await request(base, '/internal/configure/claim', claimToken, { method: 'POST', headers });
+  if (claim.status === 204) return;
+  requireStatus(claim, 200);
+  const { id, token } = await claim.json();
+  if (typeof id !== 'string' || !id || typeof token !== 'string' || !token) throw Error('Invalid claim');
+  await runAttempt(base, id, token);
 }
 main().catch(() => { process.stderr.write('Configure runner failed\n'); process.exitCode = 1; });

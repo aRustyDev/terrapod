@@ -33,6 +33,7 @@ export interface ControlEnv {
   CONFIGURE_RUNNER_TOKEN?: string;
   CONFIGURE_LISTENER_TOKEN?: string;
   CONFIGURE_PRIVATE_LEASE_SECONDS?: string;
+  CONFIGURE_POOL_LEASE_SECONDS?: string;
   COMPUTE?: Fetcher;
   OPERATOR_GATEWAY?: Fetcher;
   WORKSPACE_LISTS: DurableObjectNamespace<import("./index").WorkspaceLists>;
@@ -816,7 +817,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
   const joinPath = /^\/api\/(?:v1|terrapod\/v1)\/agent-pools\/(?:([^/]+)\/listeners\/)?join$/.exec(pathname);
   if (joinPath && request.method === "POST") return joinListener(request, env, joinPath[1]);
   const listenerDelete = /^\/api\/(?:v1|terrapod\/v1)\/listeners\/(listener-[a-f0-9-]{36})$/.exec(pathname);
-  if (pathname.startsWith("/api/terrapod/v1/listeners/") && !(listenerDelete && request.method === "DELETE")) {
+  if ((pathname.startsWith("/api/terrapod/v1/listeners/") || pathname.startsWith("/api/v1/listeners/")) && !(listenerDelete && request.method === "DELETE")) {
     return listenerRoutes(request, env, pathname);
   }
   if (pathname.startsWith("/internal/transfers/")) return transferRoutes(request, env, pathname);
