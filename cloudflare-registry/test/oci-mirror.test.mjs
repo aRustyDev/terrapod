@@ -74,3 +74,32 @@ test('mutable tags resolve verified images and retain cached content during upst
   assert.equal((await db.prepare('SELECT digest FROM oci_tags WHERE repository=? AND tag=?').bind('registry.example/team/image','latest').first()).digest,digest(manifest2));
   assert.ok(calls >= 8);
 });
+
+test('OCI index tags admit a recursively verified closure atomically', async t => {
+  const indexMedia = 'application/vnd.oci.image.index.v1+json';
+  const index = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:indexMedia,manifests:[{digest:manifestDigest,size:manifest.length,mediaType:media,platform:{os:'linux',architecture:'amd64'}}]}));
+  let corrupt = false, calls = 0;
+  const upstream = req => {
+    calls++; const part = new URL(req.url).pathname.split('/').at(-1);
+    if (part === 'multi' || part === digest(index)) return new Response(index,{headers:{'content-type':indexMedia}});
+    if (part === manifestDigest) return new Response(manifest,{headers:{'content-type':media}});
+    if (part === digest(config)) return new Response(config);
+    if (part === digest(layer)) return new Response(corrupt ? 'corrupted' : layer);
+    return new Response('missing',{status:404});
+  };
+  const options = {bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:upstream}};
+  const first = await workerFixture(options); t.after(() => first.mf.dispose());
+  const pull = (mf, p) => mf.dispatchFetch('https://test'+p,{headers:authorization('reader')});
+  const rootPath = '/v2/registry.example/team/image/manifests/multi';
+  let result = await pull(first.mf,rootPath); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(index));
+  result = await pull(first.mf,path); assert.equal(result.status,200); assert.deepEqual(Buffer.from(await result.arrayBuffer()),manifest);
+  assert.equal((await first.db.prepare('SELECT count(*) AS n FROM oci_manifests').first()).n,2);
+  assert.equal((await first.db.prepare('SELECT count(*) AS n FROM oci_blobs').first()).n,2);
+  corrupt = true;
+  const second = await workerFixture(options); t.after(() => second.mf.dispose());
+  result = await pull(second.mf,rootPath); assert.equal(result.status,400);
+  assert.equal((await second.db.prepare('SELECT count(*) AS n FROM oci_manifests').first()).n,0);
+  assert.equal((await second.db.prepare('SELECT count(*) AS n FROM oci_blobs').first()).n,0);
+  assert.equal((await second.artifacts.list()).objects.length,0);
+  assert.ok(calls >= 9);
+});
