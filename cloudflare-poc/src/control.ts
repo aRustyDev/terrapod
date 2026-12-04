@@ -679,7 +679,7 @@ function validateNativeWorkspaceAttributes(request: Request, attrs: Record<strin
   if (data.relationships !== undefined && Object.keys(record(data.relationships)).length) throw new HttpError(422, "Unsupported workspace relationship");
   const supported = new Set(["name", "engine", "execution-mode", "working-directory", "agent-pool-id", "agent-pool-ids", "engine-version", "terraform-version", "auto-apply-mode"]);
   const defaults: Record<string, unknown> = {
-    "execution-backend": "terraform", "resource-cpu": "1", "resource-memory": "2Gi", "engine-version": "latest",
+    "execution-backend": "terraform", "resource-cpu": "1", "resource-memory": "2Gi",
     "ai-policy-mode": "default", "ai-summary-mode": "default",
     ...Object.fromEntries(["ai-summary-context", "config-directory", "default-run-kind", "scheduled-configure-cron",
       "scheduled-configure-timezone", "slack-channel", "vcs-branch", "vcs-connection-id", "vcs-repo-url"].map(key => [key, ""])),
@@ -698,13 +698,14 @@ function validateNativeWorkspaceAttributes(request: Request, attrs: Record<strin
   }
 }
 
-function workspaceVersion(attrs: Record<string, unknown>, mode: string, current = "latest"): string {
+function workspaceVersion(attrs: Record<string, unknown>): string | null {
   const engine = attrs["engine-version"];
   const terraform = attrs["terraform-version"];
+  if (engine === undefined && terraform === undefined) return null;
+  if (engine === null || terraform === null) throw new HttpError(422, "Invalid workspace version");
   if (engine !== undefined && terraform !== undefined && engine !== terraform) throw new HttpError(422, "Conflicting workspace versions");
-  const value = engine ?? terraform ?? current;
+  const value = engine ?? terraform;
   if (typeof value !== "string" || !/^(latest|\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$/.test(value)) throw new HttpError(422, "Invalid workspace version");
-  if (mode !== "local" && value !== "latest") throw new HttpError(422, "Remote workspace version selection is unsupported");
   return value;
 }
 
@@ -717,7 +718,8 @@ async function createWorkspace(request: Request, env: ControlEnv, who: Actor): P
   if (attrs.engine !== undefined && attrs.engine !== "terraform") throw new HttpError(422, "Unsupported workspace engine");
   const mode = executionMode(attrs["execution-mode"] ?? "remote");
   const directory = workingDirectory(attrs["working-directory"] ?? "");
-  const version = workspaceVersion(attrs, mode);
+  const version = workspaceVersion(attrs) ?? "latest";
+  if (mode !== "local" && version !== "latest") throw new HttpError(422, "Remote workspace version selection is unsupported");
   const pools = workspacePoolInput(attrs);
   const workspaceID = id("ws");
   const nonce = pools === undefined ? null : crypto.randomUUID();
@@ -754,22 +756,27 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
     const name = attrs.name === undefined ? null : string(attrs.name, workspaceName, "workspace name");
     const mode = attrs["execution-mode"] === undefined ? null : executionMode(attrs["execution-mode"]);
     const directory = attrs["working-directory"] === undefined ? null : workingDirectory(attrs["working-directory"]);
-    const version = workspaceVersion(attrs, mode ?? ws.execution_mode, ws.engine_version);
+    const version = workspaceVersion(attrs);
     const pools = workspacePoolInput(attrs);
     const nonce = pools === undefined ? null : crypto.randomUUID();
     const update = env.DB.prepare(
-      "UPDATE workspaces SET name = COALESCE(?, name), execution_mode = COALESCE(?, execution_mode), working_directory = COALESCE(?, working_directory), engine_version = ?, pool_update_nonce = COALESCE(?, pool_update_nonce) WHERE id = ?" +
+      "UPDATE workspaces SET name = COALESCE(?, name), execution_mode = COALESCE(?, execution_mode), working_directory = COALESCE(?, working_directory), engine_version = COALESCE(?, engine_version), pool_update_nonce = COALESCE(?, pool_update_nonce) WHERE id = ?" +
+      " AND (COALESCE(?, execution_mode) = 'local' OR COALESCE(?, engine_version) = 'latest')" +
       " AND (? IS NULL OR ? = execution_mode OR (lock_owner IS NULL AND state_diverged = 0))" +
       " AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM workspaces other WHERE other.name = ? AND other.id <> ?))" +
       (who.grants ? " AND EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
         " WHERE g.principal_id = ? AND g.workspace_id = workspaces.id AND g.capability = 'workspace:write' AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch())" : "") +
       " RETURNING *",
-    ).bind(name, mode, directory, version, nonce, ws.id, mode, mode, name, name, ws.id, ...(who.grants ? [who.id, who.identityTokenHash] : []));
+    ).bind(name, mode, directory, version, nonce, ws.id, mode, version, mode, mode, name, name, ws.id, ...(who.grants ? [who.id, who.identityTokenHash] : []));
     const after = pools === undefined ? await update.first<Workspace>() : await updateWorkspacePools(env, update, ws.id, nonce!, pools);
     if (!after) {
       const duplicate = await env.DB.prepare("SELECT id FROM workspaces WHERE name = ? AND id <> ?")
         .bind(name, ws.id).first();
       if (duplicate) throw new HttpError(422, "Workspace name already exists");
+      const current = await env.DB.prepare("SELECT execution_mode, engine_version FROM workspaces WHERE id = ?").bind(ws.id).first<Workspace>();
+      if (current && (mode ?? current.execution_mode) !== "local" && (version ?? current.engine_version) !== "latest") {
+        throw new HttpError(422, "Remote workspace version selection is unsupported");
+      }
       throw new HttpError(409, "Workspace is locked or requires state recovery");
     }
     const resource = workspaceResource(after, who, request);

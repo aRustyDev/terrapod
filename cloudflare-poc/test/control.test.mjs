@@ -231,6 +231,27 @@ test("migration workspace metadata is preserved and unsupported settings fail", 
   assert.equal((await attributes(await request("/api/v1/workspaces/" + ws.id), 200)).attributes["engine-version"], "1.12.4");
 });
 
+test("concurrent workspace patches preserve the mode and version invariant", async () => {
+  const path = "/api/v1/organizations/default/workspaces";
+  const ws = await attributes(await request(path, "POST", {data: {attributes: {name: "patch-race", "execution-mode": "local"}}}), 201);
+  const patch = attrs => request("/api/v1/workspaces/" + ws.id, "PATCH", {data: {attributes: attrs}});
+  assert.equal((await patch({"engine-version": null})).status, 422);
+  assert.equal((await patch({"terraform-version": null})).status, 422);
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await patch({"execution-mode": "local", "engine-version": "latest"})).status, 200);
+    const [pin, remote, unrelated] = await Promise.all([
+      patch({"engine-version": "1.12.4"}), patch({"execution-mode": "remote"}), patch({"working-directory": "example"}),
+    ]);
+    assert.equal(unrelated.status, 200);
+    assert([200, 422].includes(pin.status));
+    assert([200, 422].includes(remote.status));
+    assert(!(pin.status === 200 && remote.status === 200));
+    const current = await attributes(await request("/api/v1/workspaces/" + ws.id), 200);
+    assert(current.attributes["execution-mode"] === "local" || current.attributes["engine-version"] === "latest");
+    if (pin.status === 200) assert.equal(current.attributes["engine-version"], "1.12.4");
+  }
+});
+
 async function workspaceToken(id) {
   return (await attributes(await request("/api/v1/workspaces/" + id + "/tokens", "POST"), 201)).token;
 }
@@ -915,6 +936,7 @@ test("hosted lifecycle fixture exercises workspace and state operations", async 
 test("deleted workspace restores encrypted state without reviving old grants or crossing workspace scope", async () => {
   const source = await newWorkspace("encrypted-restore-source", "local");
   const other = await newWorkspace("encrypted-restore-other", "local");
+  assert.equal((await request("/api/v1/workspaces/" + source, "PATCH", {data: {attributes: {"engine-version": "1.12.4"}}})).status, 200);
   const otherToken = await workspaceToken(other);
   assert.equal((await lock(source)).status, 200);
   const bytes = fixture(0, "restore-lineage", "restore encrypted state");
@@ -932,6 +954,7 @@ test("deleted workspace restores encrypted state without reviving old grants or 
     data: { attributes: { name: "encrypted-restore-target" } },
   }), 201);
   assert.notEqual(restored.id, source);
+  assert.equal((await attributes(await request("/api/v1/workspaces/" + restored.id), 200)).attributes["engine-version"], "1.12.4");
   const version = await current(restored.id);
   assert.notEqual(version.id, published.id);
   const response = await fetch(version.attributes["hosted-state-download-url"]);

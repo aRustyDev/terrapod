@@ -26,7 +26,8 @@ async function probe(name,args) {
  try {const r=await run(process.env.MIGRATOR_BIN,args,{cwd:dir,env,timeout:30000});out=r.stdout+r.stderr;} catch(e) {code=e.code??null;out=(e.stdout??'')+(e.stderr??'');}
  const response=await fetch(target.origin+'/api/v1/workspaces',{headers:{authorization:'Bearer '+target.adminToken}});
  const body=await response.json();
- results.push({name,code,output:out.replaceAll(target.origin,'<target>').replaceAll(env.TFE_ADDRESS,'<source>').replaceAll(dir,'<probe>'),workspaceListStatus:response.status,workspaceExists:(body.data??[]).some(x=>x.attributes?.name==='migrate-fixture')});
+ const migrated=(body.data??[]).find(x=>x.attributes?.name==='migrate-fixture');
+ results.push({name,code,workspaceID:migrated?.id??null,engineVersion:migrated?.attributes?.['engine-version']??null,output:out.replaceAll(target.adminToken,'<target-token>').replaceAll(env.TFE_TOKEN,'<source-token>').replaceAll(target.origin,'<target>').replaceAll(env.TFE_ADDRESS,'<source>').replaceAll(dir,'<probe>'),workspaceListStatus:response.status,workspaceExists:(body.data??[]).some(x=>x.attributes?.name==='migrate-fixture')});
 }
 try {
  const existingResponse = await fetch(target.origin+'/api/v1/organizations/default/workspaces', {method:'POST', headers:{authorization:'Bearer '+target.adminToken,'content-type':'application/vnd.api+json'}, body:JSON.stringify({data:{attributes:{name:'preserve-existing','execution-mode':'local'}}})});
@@ -36,6 +37,8 @@ try {
  await probe('verify',['verify','--state-file',state]); await probe('rollback-preview',['rollback','--state-file',state]); await probe('rollback',['rollback','--state-file',state,'--apply']);
  assert.deepEqual(results.map(x=>x.code), [0,0,0,0,0,0]);
  assert.deepEqual(results.map(x=>x.workspaceExists), [false,true,true,true,true,false]);
+ assert(results[1].workspaceID);
+ for (const result of results.slice(1,5)) { assert.equal(result.workspaceID,results[1].workspaceID); assert.equal(result.engineVersion,'1.12.4'); }
  const finalList = await (await fetch(target.origin+'/api/v1/workspaces',{headers:{authorization:'Bearer '+target.adminToken}})).json();
  assert(finalList.data.some(x=>x.attributes.name==='preserve-existing'));
  const result={candidate:target.fingerprint,results,sourceCalls:calls};
