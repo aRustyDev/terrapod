@@ -1,0 +1,32 @@
+name: Cloudflare registry runner fixture image
+on:
+  pull_request:
+    branches: [cloudflare/registry-beta7]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - cloudflare-registry/runner-fixture/**
+      - .github/workflows/cloudflare-registry-runner-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runner-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build Linux amd64 OCI image
+        run: >-
+          docker buildx create --use --name registry-runner &&
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false
+          --output type=oci,dest=runner-image.tar cloudflare-registry/runner-fixture &&
+          sha256sum runner-image.tar > runner-image.tar.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: registry-runner-image
+          path: |
+            runner-image.tar
+            runner-image.tar.sha256
+          retention-days: 2
+          compression-level: 0
