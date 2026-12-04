@@ -16,6 +16,10 @@ export default { async fetch(request, env) {
   if (typeof env.TOKEN !== "string" || !/^[a-f0-9]{64}$/.test(env.TOKEN)) return new Response(null, { status: 503 });
   const enc = new TextEncoder(), actual = enc.encode(request.headers.get('authorization') ?? ''), expected = enc.encode(`Bearer ${env.TOKEN}`);
   if (actual.length !== expected.length || !crypto.subtle.timingSafeEqual(actual,expected)) return new Response(null,{status:403});
+  if (env.SOURCE_READ_GATE === 'true') {
+    try { const gate = await env.DB.prepare("SELECT writable FROM recovery_gate WHERE id=1 AND node='source-01'").first(); if (gate?.writable !== 1) return new Response(null,{status:503}); }
+    catch { return new Response(null,{status:503}); }
+  } else if (env.SOURCE_READ_GATE !== undefined && env.SOURCE_READ_GATE !== 'false') return new Response(null,{status:503});
   if (Number(request.headers.get('content-length') || 0) > maxBody) return new Response(null,{status:413});
   try {
     const raw = await request.text(); if (raw.length > maxBody) return new Response(null,{status:413});
