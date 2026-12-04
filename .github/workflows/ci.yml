@@ -22,8 +22,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  REGISTRY: ghcr.io/mattrobinsonsre
-
   # Third-party images, pulled from our GHCR mirror rather than Docker Hub,
   # whose anonymous pull limit is shared across GitHub runners and turned four
   # unrelated PRs red in one morning (#1186). Every consuming script and
@@ -66,6 +64,7 @@ jobs:
       contents: read
       packages: read
     outputs:
+      registry: ${{ steps.meta.outputs.registry }}
       sha_short: ${{ steps.meta.outputs.sha_short }}
       images_exist: ${{ steps.check.outputs.images_exist }}
       is_tag: ${{ steps.meta.outputs.is_tag }}
@@ -78,6 +77,9 @@ jobs:
       - name: Compute metadata
         id: meta
         run: |
+          # GHCR repository names are lowercase, including mixed-case GitHub owners.
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+          echo "registry=ghcr.io/$owner" >> "$GITHUB_OUTPUT"
           sha_short="${GITHUB_SHA::7}"
           echo "sha_short=$sha_short" >> "$GITHUB_OUTPUT"
 
@@ -116,6 +118,8 @@ jobs:
 
       - name: Check if images exist
         id: check
+        env:
+          REGISTRY: ${{ steps.meta.outputs.registry }}
         run: |
           sha_short="${GITHUB_SHA::7}"
           images_exist=true
@@ -1783,6 +1787,8 @@ jobs:
       fail-fast: false
       matrix:
         tool: [kind, k3d]
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install ${{ matrix.tool }}
@@ -1907,7 +1913,7 @@ jobs:
               # insecure registry — no daemon config needed); pods pull the same
               # repo path in-cluster via k3d-eval-registry.localhost:PORT, which
               # the chart's global.imageRegistry override points them at.
-              dst="localhost:${reg_port}/mattrobinsonsre/${i}:sha-${sha}-amd64"
+              dst="localhost:${reg_port}/${REGISTRY#*/}/${i}:sha-${sha}-amd64"
               docker tag "$REGISTRY/${i}:sha-${sha}-amd64" "$dst"
               docker push "$dst" &
               pids+=("$!")
@@ -1930,6 +1936,7 @@ jobs:
           # this the k3d matrix job would auto-detect kind and the smoke step's
           # k3d-pinned context lookup would miss.
           TERRAPOD_EVAL_TOOL: ${{ matrix.tool }}
+          TERRAPOD_EVAL_IMAGE_NAMESPACE: ${{ needs.prepare.outputs.registry }}
           # k3d pulls every image from the local registry created above (kind
           # loads images straight into the node, so it needs no override). #975.
           TERRAPOD_EVAL_IMAGE_REGISTRY: ${{ matrix.tool == 'k3d' && 'k3d-eval-registry.localhost:5111' || '' }}
@@ -2074,6 +2081,8 @@ jobs:
             dockerfile: docker/Dockerfile.listener
           - image: terrapod-migrations
             dockerfile: docker/Dockerfile.migrations
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2114,6 +2123,7 @@ jobs:
           push: ${{ needs.prepare.outputs.is_pr != 'true' }}
           load: ${{ needs.prepare.outputs.is_pr == 'true' }}
           tags: ${{ env.REGISTRY }}/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-amd64
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           build-args: |
             PKG_REFRESH=${{ needs.prepare.outputs.pkg_refresh }}
             BASE_IMAGE=${{ matrix.image == 'terrapod-web' && env.NODE_BASE_IMAGE || env.PYTHON_BASE_IMAGE }}
@@ -2157,6 +2167,8 @@ jobs:
             dockerfile: docker/Dockerfile.listener
           - image: terrapod-migrations
             dockerfile: docker/Dockerfile.migrations
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2194,6 +2206,7 @@ jobs:
           push: ${{ needs.prepare.outputs.is_pr != 'true' }}
           load: ${{ needs.prepare.outputs.is_pr == 'true' }}
           tags: ${{ env.REGISTRY }}/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-arm64
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           build-args: |
             PKG_REFRESH=${{ needs.prepare.outputs.pkg_refresh }}
             BASE_IMAGE=${{ matrix.image == 'terrapod-web' && env.NODE_BASE_IMAGE || env.PYTHON_BASE_IMAGE }}
@@ -2245,6 +2258,8 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2388,6 +2403,8 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2517,6 +2534,8 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2746,6 +2765,8 @@ jobs:
       fail-fast: false
       matrix:
         image: [terrapod-api, terrapod-web, terrapod-runner, terrapod-listener, terrapod-migrations]
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2785,7 +2806,7 @@ jobs:
           # platform linux/amd64". Trivy reads TRIVY_PLATFORM as --platform.
           TRIVY_PLATFORM: linux/amd64
         with:
-          image-ref: ghcr.io/mattrobinsonsre/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-amd64
+          image-ref: ${{ env.REGISTRY }}/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-amd64
           format: table
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -2797,7 +2818,7 @@ jobs:
         env:
           TRIVY_PLATFORM: linux/amd64
         with:
-          image-ref: ghcr.io/mattrobinsonsre/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-amd64
+          image-ref: ${{ env.REGISTRY }}/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-amd64
           format: sarif
           output: trivy-${{ matrix.image }}-amd64.sarif
           severity: HIGH,CRITICAL
@@ -2841,7 +2862,7 @@ jobs:
           # platform linux/amd64". Trivy reads TRIVY_PLATFORM as --platform.
           TRIVY_PLATFORM: linux/arm64
         with:
-          image-ref: ghcr.io/mattrobinsonsre/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-arm64
+          image-ref: ${{ env.REGISTRY }}/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-arm64
           format: table
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -2853,7 +2874,7 @@ jobs:
         env:
           TRIVY_PLATFORM: linux/arm64
         with:
-          image-ref: ghcr.io/mattrobinsonsre/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-arm64
+          image-ref: ${{ env.REGISTRY }}/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}-arm64
           format: sarif
           output: trivy-${{ matrix.image }}-arm64.sarif
           severity: HIGH,CRITICAL
@@ -2900,6 +2921,8 @@ jobs:
       fail-fast: false
       matrix:
         image: [terrapod-api, terrapod-web, terrapod-runner, terrapod-listener, terrapod-migrations]
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -2912,10 +2935,17 @@ jobs:
       - name: Create multi-arch manifest
         run: |
           sha_short="${{ needs.prepare.outputs.sha_short }}"
-          echo "Creating manifest for ${{ matrix.image }}:sha-$sha_short"
-          docker buildx imagetools create -t "$REGISTRY/${{ matrix.image }}:sha-$sha_short" \
-            "$REGISTRY/${{ matrix.image }}:sha-${sha_short}-amd64" \
-            "$REGISTRY/${{ matrix.image }}:sha-${sha_short}-arm64"
+          ref="$REGISTRY/${{ matrix.image }}:sha-$sha_short"
+          echo "Creating manifest for $ref"
+          docker buildx imagetools create -t "$ref" "$ref-amd64" "$ref-arm64"
+
+      - name: Verify published platforms
+        run: |
+          set -o pipefail
+          ref="$REGISTRY/${{ matrix.image }}:sha-${{ needs.prepare.outputs.sha_short }}"
+          docker buildx imagetools inspect --raw "$ref" \
+            | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]'
+          docker buildx imagetools inspect "$ref"
 
   # ── Release ────────────────────────────────────────────
   # The release stage is five jobs — a tiny pre-create that owns the
@@ -3090,6 +3120,8 @@ jobs:
       packages: write
       id-token: write       # keyless cosign signing + SLSA provenance (OIDC)
       attestations: write   # actions/attest-build-provenance OCI referrer
+    env:
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
