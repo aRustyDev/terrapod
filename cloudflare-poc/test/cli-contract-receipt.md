@@ -1,16 +1,21 @@
 # Stock CLI contract receipt
 
-Candidate base: `fd4ca31d3440ae7eff65e8cf4e46a86be3ecdd51` (sanitized candidate baseline). Tested locally on 2026-12-03 with Terraform 1.15.6 and OpenTofu 1.12.4, each used both as the client and as its remote local runner. The fixture uses isolated Miniflare, loopback HTTP, ephemeral credentials and storage. It is not a hosted deployment certification. The contract families were compared with the pinned `scripts/cli-contract` reference.
+Stock Terraform 1.15.6 and OpenTofu 1.12.4 ran as clients and as their matching local runner binaries. The isolated fixture uses Miniflare, loopback HTTP, disposable credentials, and private state. The reference is TerraPod `v2.0.0-beta.7` at `9f90abaad84d50556ee3bcd705eb9569439b5f35`.
 
-Set `TP_TOFU_BIN` and `TP_TERRAFORM_BIN` to the absolute paths of those stock binaries. From the repository root:
+| Contract family | Local result for both binaries |
+| --- | --- |
+| Cloud backend state | Init, apply, state pull/list/push, and readback passed. |
+| Remote runs | Speculative plan, auto-approved apply, interactive approval, and saved-plan apply passed with matching runner binaries. |
+| Import and locks | Built-in resource import and state list passed. Both clients refused to plan while locked and resumed after administrator force-unlock with the CLI-reported ID. |
+| State-version outputs | `output -json` passed with public and sensitive values. The test observed collection and sensitive detail calls and asserted zero full-state fallback calls. |
+
+Set `TP_TOFU_BIN` and `TP_TERRAFORM_BIN` to the absolute paths of the pinned binaries. Run from the repository root.
 
 ```sh
-node --test --test-name-pattern='stock (OpenTofu|Terraform)' cloudflare-poc/test/control.test.mjs
-TP_QUALIFY_OUTPUT=1 node --test --test-name-pattern='state-version output qualification' cloudflare-poc/test/control.test.mjs
+TP_QUALIFY_OUTPUT=1 node --test --test-name-pattern='stock (OpenTofu|Terraform)|output collection and reveal' cloudflare-poc/test/control.test.mjs
+node --test cloudflare-poc/test/state-output-stream.test.mjs
 ```
 
-The first command passed four tests and skipped two output qualification tests. For each binary, local cloud execution covered init, apply, state pull, state list, state push, and reading the pushed marker back. Remote execution covered init, plan, auto-approved apply, interactive approval and saved-plan apply, checking resulting state after each apply.
+The outputs fixture also checks the metadata/reveal permission split, exact numeric lexemes, large unrelated state content, and corrupt or truncated envelopes. The original output failure was reproduced on `e722d3b` before the fix. [Output PR #104](https://github.com/aRustyDev/terrapod/pull/104)
 
-The second command failed both qualification tests: `output -json` exited 1 with `could not read state version outputs: resource not found`. The opt-in test asserts the expected output value; it is not an expected-failure assertion. It must pass before claiming this contract is supported.
-
-This receipt does not establish stock CLI lock, force-unlock, import, sensitive output, discovery/login, registry, multi-workspace, or hosted ingress compatibility. No broad CLI compatibility certification is claimed.
+**Terraform certification remains open.** Hosted Linux pools, dedicated transfer ingress, stock login, and the other hosted contract cases still need evidence. Terraform certification stays independent of the OpenTofu-first MVP. [Hosted transfer qualification](https://github.com/aRustyDev/terrapod/issues/85)
