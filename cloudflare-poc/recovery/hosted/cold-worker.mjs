@@ -6,11 +6,23 @@ import { createHash } from 'node:crypto';
 const src = 'source-01', dst = 'target-01', operation = 'hosted-cold-01';
 const uuid = /^ws-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 async function workspace(db, env) {
- const rows = (await db.prepare('SELECT id,name,execution_mode FROM workspaces').all()).results;
- if (rows.length !== 1 || rows[0].id !== env.FIXTURE_WORKSPACE || rows[0].name !== env.FIXTURE_NAME || rows[0].execution_mode !== 'local') throw Error('Wrong fixture workspace');
+ const rows = (await db.prepare('SELECT id,name,execution_mode,deleted_at FROM workspaces').all()).results;
+ if (rows.length !== 1 || rows[0].id !== env.FIXTURE_WORKSPACE || rows[0].name !== env.FIXTURE_NAME || rows[0].execution_mode !== 'local' || rows[0].deleted_at !== null) throw Error('Wrong fixture workspace');
 }
 async function current(db, id) {
  return db.prepare('SELECT s.id,s.serial,s.lineage,s.sha256,s.committed_at FROM workspaces w JOIN state_versions s ON s.id=w.latest_version WHERE w.id=?').bind(id).first();
+}
+async function workspaceToken(db, id) {
+ const {results} = await db.prepare('SELECT hash,principal FROM workspace_tokens WHERE workspace_id=? LIMIT 2').bind(id).all();
+ return results.length === 1 ? results[0] : null;
+}
+async function verifyWitness(db, env, witness) {
+ await workspace(db,env);
+ const token = await workspaceToken(db,env.FIXTURE_WORKSPACE);
+ if (!token || token.hash !== witness.token_hash || token.principal !== witness.principal) throw Error('Workspace token differs from captured witness');
+ const state = await current(db,env.FIXTURE_WORKSPACE);
+ if (!state || JSON.stringify(state) !== witness.receipt) throw Error('Workspace state differs from captured witness');
+ return state;
 }
 async function prepareTarget(db, env, witness) {
  const prepared = async () => {
@@ -45,23 +57,20 @@ async function execute(verb,env) {
   await workspace(env.SOURCE,env);
   const gate = await env.SOURCE.prepare('SELECT writable FROM recovery_gate WHERE node=?').bind(src).first();
   const state = await current(env.SOURCE,env.FIXTURE_WORKSPACE);
-  const tokens = (await env.SOURCE.prepare('SELECT hash,principal FROM workspace_tokens WHERE workspace_id=?').bind(env.FIXTURE_WORKSPACE).all()).results;
-  if (!gate || gate.writable !== 1 || !state || tokens.length !== 1) throw Error('Source not ready');
-  await env.AUTHORITY.prepare('INSERT INTO recovery_cold_witness VALUES (1,?,?,?)').bind(JSON.stringify(state),tokens[0].hash,tokens[0].principal).run();
+  const token = await workspaceToken(env.SOURCE,env.FIXTURE_WORKSPACE);
+  if (!gate || gate.writable !== 1 || !state || !token) throw Error('Source not ready');
+  await env.AUTHORITY.prepare('INSERT INTO recovery_cold_witness VALUES (1,?,?,?)').bind(JSON.stringify(state),token.hash,token.principal).run();
   return state;
  }
  if (verb === 'close') { await closeWriter(env.SOURCE,src); return {closed:true}; }
  if (verb === 'promote') {
   await assertFenced(env.SOURCE,src);
   const witness = await env.AUTHORITY.prepare('SELECT * FROM recovery_cold_witness WHERE id=1').first();
-  if (!witness || JSON.stringify(await current(env.SOURCE,env.FIXTURE_WORKSPACE)) !== witness.receipt) throw Error('Fenced source differs from captured witness');
+  if (!witness) throw Error('Missing captured witness');
+  await verifyWitness(env.SOURCE,env,witness);
   await prepareTarget(env.TARGET,env,witness);
   const epoch = await promote({authority:env.AUTHORITY,source:env.SOURCE,target:env.TARGET,sourceNode:src,targetNode:dst,operation,sequence:1,verify:async()=>{
-   await workspace(env.TARGET,env);
-   const tokens = (await env.TARGET.prepare('SELECT hash,principal FROM workspace_tokens WHERE workspace_id=?').bind(env.FIXTURE_WORKSPACE).all()).results;
-   if (tokens.length !== 1 || tokens[0].hash !== witness.token_hash || tokens[0].principal !== witness.principal) throw Error('Target token differs from witness');
-   const target = await current(env.TARGET,env.FIXTURE_WORKSPACE);
-   if (!target || JSON.stringify(target) !== witness.receipt) throw Error('Target differs from source witness');
+   const target = await verifyWitness(env.TARGET,env,witness);
    const state = await env.TARGET.prepare('SELECT * FROM state_versions WHERE id=?').bind(target.id).first();
    const transfer = await env.TARGET.prepare('SELECT * FROM transfers WHERE id=? AND version_id=?').bind(state.upload_id,state.id).first();
    if (!transfer) throw Error('Target transfer missing');

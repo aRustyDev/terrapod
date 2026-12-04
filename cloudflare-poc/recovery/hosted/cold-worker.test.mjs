@@ -21,21 +21,32 @@ import { randomBytes, createHash } from 'node:crypto';
 import { encryptEnvelope, importBundle, SOURCE_COMMIT } from '../import.mjs';
 function adapter(db) { return {prepare(sql) { return {bind(...args) { return {first:async()=>db.prepare(sql).get(...args) ?? null, all:async()=>({results:db.prepare(sql).all(...args)}),run:async()=>db.prepare(sql).run(...args)}; },first:async()=>db.prepare(sql).get() ?? null,all:async()=>({results:db.prepare(sql).all()}),run:async()=>db.prepare(sql).run()};}, async batch(statements) {db.exec('BEGIN');try {for(const s of statements) await s.run();db.exec('COMMIT');} catch(e) {db.exec('ROLLBACK');throw e;}}}; }
 function bucket() { const map = new Map(); return {put:async(k,v)=>map.set(k,Buffer.from(v)),get:async k=>map.has(k)?{arrayBuffer:async()=>map.get(k)}:null}; }
+const id='sv-00000000-0000-4000-8000-000000000052', transfer='upl-00000000-0000-4000-8000-000000000052';
+async function migrate(src, dst) {
+ const migrations=new URL('../../migrations/',import.meta.url);
+ for (const file of (await readdir(migrations)).filter(x=>x.endsWith('.sql')).sort()) {
+  const sql=await readFile(new URL(file,migrations),'utf8');
+  src.exec(sql);
+  dst.exec(sql);
+ }
+}
+function seedSource(db, plainSize, sha) {
+ db.prepare("INSERT INTO workspace_tokens VALUES ('hash',?,'principal')").run(env.FIXTURE_WORKSPACE);
+ db.prepare("INSERT INTO state_versions(id,workspace_id,actor,fence,serial,lineage,md5,grant_expires,created_at) VALUES (?,?,'fixture',0,1,'test','x',0,1)").run(id,env.FIXTURE_WORKSPACE);
+ db.prepare("INSERT INTO transfers(id,version_id,wrapped_key,expires_at) VALUES (?,?,'wrapped',0)").run(transfer,id);
+ db.prepare("UPDATE state_versions SET committed_at=2,upload_id=?,object_key='source',plain_size=?,sha256=? WHERE id=?").run(transfer,plainSize,sha,id);
+}
 test('cold fixture promotes an independently imported encrypted state',async()=>{
  const src=new DatabaseSync(':memory:'), dst=new DatabaseSync(':memory:'), authority=new DatabaseSync(':memory:');
  const dir=await mkdtemp(join(tmpdir(),'cold-worker-'));
  try {
-  const migrations=new URL('../../migrations/',import.meta.url); for(const file of (await readdir(migrations)).filter(x=>x.endsWith('.sql')).sort()) {const sql=await readFile(new URL(file,migrations),'utf8');src.exec(sql);dst.exec(sql);}
+  await migrate(src,dst);
   const key=randomBytes(32).toString('base64url'), broker={fetch:async()=>Response.json({key,wrapped:'wrapped'})}, target=bucket();
   const bindings={...env,SOURCE:adapter(src),TARGET:adapter(dst),AUTHORITY:adapter(authority),TARGET_STATE:target,BROKER:broker};
   const call=async body=>worker.fetch(req(body),bindings);
   assert.equal((await call({verb:'setup'})).status,200);
-  const id='sv-00000000-0000-4000-8000-000000000052', transfer='upl-00000000-0000-4000-8000-000000000052';
   const bytes=Buffer.from('{"serial":1,"lineage":"test"}'), sha=createHash('sha256').update(bytes).digest('hex');
-  src.prepare("INSERT INTO workspace_tokens VALUES ('hash',?,'principal')").run(env.FIXTURE_WORKSPACE);
-  src.prepare("INSERT INTO state_versions(id,workspace_id,actor,fence,serial,lineage,md5,grant_expires,created_at) VALUES (?,?,'fixture',0,1,'test','x',0,1)").run(id,env.FIXTURE_WORKSPACE);
-  src.prepare("INSERT INTO transfers(id,version_id,wrapped_key,expires_at) VALUES (?,?,'wrapped',0)").run(transfer,id);
-  src.prepare("UPDATE state_versions SET committed_at=2,upload_id=?,object_key='source',plain_size=?,sha256=? WHERE id=?").run(transfer,bytes.length,sha,id);
+  seedSource(src,bytes.length,sha);
   assert.equal((await call({verb:'capture'})).status,200); assert.equal((await call({verb:'close'})).status,200);
   await mkdir(dir+'/objects'); await writeFile(dir+'/objects/'+sha,bytes);
   const w=src.prepare('SELECT * FROM workspaces').get();
@@ -101,4 +112,38 @@ test('cold fixture promotes an independently imported encrypted state',async()=>
   assert.equal((await call({verb:'promote'})).status,200);
   assert.equal((await (await call({verb:'probe'})).json()).value.sha256,sha);
  } finally {src.close();dst.close();authority.close();await rm(dir,{recursive:true,force:true});}
+});
+
+for (const [description, mutate] of [
+ ['workspace is deleted', db=>db.prepare("UPDATE workspaces SET deleted_at=3,deleted_by='fixture' WHERE id=?").run(env.FIXTURE_WORKSPACE)],
+ ['workspace is renamed', db=>db.prepare("UPDATE workspaces SET name='different-fixture' WHERE id=?").run(env.FIXTURE_WORKSPACE)],
+ ['captured token is revoked', db=>db.prepare('DELETE FROM workspace_tokens WHERE workspace_id=?').run(env.FIXTURE_WORKSPACE)],
+ ['captured token hash changes', db=>db.prepare("UPDATE workspace_tokens SET hash='changed' WHERE workspace_id=?").run(env.FIXTURE_WORKSPACE)],
+ ['captured token principal changes', db=>db.prepare("UPDATE workspace_tokens SET principal='changed' WHERE workspace_id=?").run(env.FIXTURE_WORKSPACE)],
+ ['another token is added', db=>db.prepare("INSERT INTO workspace_tokens VALUES ('extra',?,'principal')").run(env.FIXTURE_WORKSPACE)],
+]) test(`cold promotion rejects a stale source witness when ${description}`, async()=>{
+ const src=new DatabaseSync(':memory:'), dst=new DatabaseSync(':memory:'), authority=new DatabaseSync(':memory:');
+ try {
+  await migrate(src,dst);
+  const bindings={...env,SOURCE:adapter(src),TARGET:adapter(dst),AUTHORITY:adapter(authority)};
+  const call=body=>worker.fetch(req(body),bindings);
+  assert.equal((await call({verb:'setup'})).status,200);
+  seedSource(src,1,'sha');
+  dst.prepare("INSERT INTO workspaces(id,name,execution_mode,created_at) VALUES (?,?,'local',1)").run(env.FIXTURE_WORKSPACE,env.FIXTURE_NAME);
+  assert.equal((await call({verb:'capture'})).status,200);
+  const captured=authority.prepare('SELECT receipt FROM recovery_cold_witness').get().receipt;
+  mutate(src);
+  assert.equal(JSON.stringify(src.prepare('SELECT s.id,s.serial,s.lineage,s.sha256,s.committed_at FROM workspaces w JOIN state_versions s ON s.id=w.latest_version WHERE w.id=?').get(env.FIXTURE_WORKSPACE)),captured);
+  assert.equal((await call({verb:'close'})).status,200);
+  let targetBatches=0;
+  const batch=bindings.TARGET.batch;
+  bindings.TARGET.batch=async statements=>{targetBatches++; return batch(statements);};
+  const before=dst.prepare('SELECT * FROM workspaces').all();
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(targetBatches,0,'source validation must precede target preparation');
+  assert.deepEqual(dst.prepare('SELECT * FROM workspaces').all(),before);
+  assert.equal(dst.prepare('SELECT count(*) AS n FROM workspace_tokens').get().n,0);
+  assert.equal(dst.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name IN ('recovery_gate','recovery_follower','recovery_replayed')").get().n,0);
+  assert.deepEqual({...authority.prepare('SELECT node,epoch,operation FROM recovery_writer').get()},{node:'source-01',epoch:1,operation:null});
+ } finally {src.close();dst.close();authority.close();}
 });
