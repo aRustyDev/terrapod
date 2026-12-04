@@ -104,3 +104,31 @@ test('OCI index tags admit a recursively verified closure atomically', async t =
   assert.equal((await second.artifacts.list()).objects.length,0);
   assert.ok(calls >= 9);
 });
+
+test('older concurrent tag lookup cannot replace newer verified content', async t => {
+  const next = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:media,config:descriptor(config),layers:[]}));
+  let release, started;
+  const paused = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  let tagRequests = 0;
+  const upstream = async req => {
+    const part = new URL(req.url).pathname.split('/').at(-1);
+    if (part === 'race') {
+      tagRequests++;
+      if (tagRequests === 1) { started(); await paused; return new Response(manifest,{headers:{'content-type':media}}); }
+      return new Response(next,{headers:{'content-type':media}});
+    }
+    if (part === manifestDigest) return new Response(manifest,{headers:{'content-type':media}});
+    if (part === digest(next)) return new Response(next,{headers:{'content-type':media}});
+    if (part === digest(config)) return new Response(config);
+    if (part === digest(layer)) return new Response(layer);
+    return new Response('missing',{status:404});
+  };
+  const {mf,db} = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:upstream}});
+  t.after(() => { release(); return mf.dispose(); });
+  const pull = () => mf.dispatchFetch('https://test/v2/registry.example/team/image/manifests/race',{headers:authorization('reader')});
+  const older = pull(); await entered;
+  const newer = await pull(); assert.equal(newer.status,200); assert.equal(newer.headers.get('docker-content-digest'),digest(next));
+  release(); const oldResult = await older; assert.equal(oldResult.status,200);
+  assert.equal((await db.prepare('SELECT digest FROM oci_tags WHERE repository=? AND tag=?').bind('registry.example/team/image','race').first()).digest,digest(next));
+});
