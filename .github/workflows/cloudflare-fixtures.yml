@@ -1,0 +1,30 @@
+name: Cloudflare fixtures
+on:
+  push:
+    paths: ['cloudflare-poc/**', '.github/workflows/cloudflare-fixtures.yml']
+  pull_request:
+    paths: ['cloudflare-poc/**', '.github/workflows/cloudflare-fixtures.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloudflare-poc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.0'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cloudflare-poc/transfer/go.mod
+          cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node --test --test-concurrency=1 test/*.test.mjs
+      - run: go test ./...
+        working-directory: cloudflare-poc/transfer
+      - run: go test ./...
+        working-directory: cloudflare-poc/listener-ca
