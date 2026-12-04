@@ -1,0 +1,582 @@
+{
+  "version": 1,
+  "result": "blocked",
+  "counts": {
+    "pass": 16,
+    "fail": 3,
+    "unimplemented": 1,
+    "blocked": 2
+  },
+  "sourceFingerprint": "9f90abaad84d50556ee3bcd705eb9569439b5f35",
+  "targetFingerprint": "sha256:1ca99ae7353c5d301a6e0f4efc067fda1fa073cbd53846c613c8587a84d0e019",
+  "results": [
+    {
+      "id": "discovery.get",
+      "title": "Service discovery",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "discovery.get",
+        "value": {
+          "status": 200,
+          "bodyType": "object",
+          "tfeApi": "/api/tfe/v2/"
+        }
+      },
+      "target": {
+        "id": "discovery.get",
+        "value": {
+          "status": 200,
+          "bodyType": "object",
+          "tfeApi": "/api/tfe/v2/"
+        }
+      }
+    },
+    {
+      "id": "workspace.authenticated-read",
+      "title": "Authenticated workspace read",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.authenticated-read",
+        "value": {
+          "status": 200,
+          "bodyType": "object",
+          "resourceType": "workspaces",
+          "idMatches": true,
+          "nameMatches": true
+        }
+      },
+      "target": {
+        "id": "workspace.authenticated-read",
+        "value": {
+          "status": 200,
+          "bodyType": "object",
+          "resourceType": "workspaces",
+          "idMatches": true,
+          "nameMatches": true
+        }
+      }
+    },
+    {
+      "id": "workspace.anonymous-read",
+      "title": "Anonymous workspace access",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.anonymous-read",
+        "value": {
+          "status": 401,
+          "bodyType": "object",
+          "hasErrors": true
+        }
+      },
+      "target": {
+        "id": "workspace.anonymous-read",
+        "value": {
+          "status": 401,
+          "bodyType": "object",
+          "hasErrors": true
+        }
+      }
+    },
+    {
+      "id": "workspace.legacy-api-alias",
+      "title": "Workspace read through the legacy /api/v2 alias",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.legacy-api-alias",
+        "value": {
+          "status": 200,
+          "sameId": true,
+          "nameMatches": true
+        }
+      },
+      "target": {
+        "id": "workspace.legacy-api-alias",
+        "value": {
+          "status": 200,
+          "sameId": true,
+          "nameMatches": true
+        }
+      }
+    },
+    {
+      "id": "workspace.alias-by-id",
+      "title": "Workspace read by name and ID",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.alias-by-id",
+        "value": {
+          "nameStatus": 200,
+          "idStatus": 200,
+          "sameId": true,
+          "nameMatches": true,
+          "idTypeMatches": true
+        }
+      },
+      "target": {
+        "id": "workspace.alias-by-id",
+        "value": {
+          "nameStatus": 200,
+          "idStatus": 200,
+          "sameId": true,
+          "nameMatches": true,
+          "idTypeMatches": true
+        }
+      }
+    },
+    {
+      "id": "workspace.pagination",
+      "title": "Workspace pagination across pages",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.pagination",
+        "value": {
+          "firstStatus": 200,
+          "secondStatus": 200,
+          "firstCount": 1,
+          "secondCount": 1,
+          "distinctIds": true,
+          "bothSeeded": true,
+          "paginationObject": true,
+          "totalCount": 2
+        }
+      },
+      "target": {
+        "id": "workspace.pagination",
+        "value": {
+          "firstStatus": 200,
+          "secondStatus": 200,
+          "firstCount": 1,
+          "secondCount": 1,
+          "distinctIds": true,
+          "bothSeeded": true,
+          "paginationObject": true,
+          "totalCount": 2
+        }
+      }
+    },
+    {
+      "id": "workspace.malformed-create",
+      "title": "Malformed workspace request",
+      "result": "fail",
+      "implementation": "observed",
+      "local": "fail",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.malformed-create",
+        "value": {
+          "status": 422,
+          "errorsArray": true,
+          "firstErrorObject": true,
+          "errorStatusString": true,
+          "hasData": false
+        }
+      },
+      "target": {
+        "id": "workspace.malformed-create",
+        "value": {
+          "status": 400,
+          "errorsArray": true,
+          "firstErrorObject": true,
+          "errorStatusString": true,
+          "hasData": false
+        }
+      }
+    },
+    {
+      "id": "workspace.missing-read",
+      "title": "Missing workspace error shape",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.missing-read",
+        "value": {
+          "status": 404,
+          "errorsArray": true,
+          "firstErrorObject": true,
+          "errorStatusString": true,
+          "hasData": false
+        }
+      },
+      "target": {
+        "id": "workspace.missing-read",
+        "value": {
+          "status": 404,
+          "errorsArray": true,
+          "firstErrorObject": true,
+          "errorStatusString": true,
+          "hasData": false
+        }
+      }
+    },
+    {
+      "id": "workspace.lock-unlock",
+      "title": "Workspace lock and unlock",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "workspace.lock-unlock",
+        "value": {
+          "lockStatus": 200,
+          "lockedReadStatus": 200,
+          "locked": true,
+          "unlockStatus": 200,
+          "unlockedReadStatus": 200,
+          "unlocked": true
+        }
+      },
+      "target": {
+        "id": "workspace.lock-unlock",
+        "value": {
+          "lockStatus": 200,
+          "lockedReadStatus": 200,
+          "locked": true,
+          "unlockStatus": 200,
+          "unlockedReadStatus": 200,
+          "unlocked": true
+        }
+      }
+    },
+    {
+      "id": "bff.discovery",
+      "title": "Web BFF discovery forwarding",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "bff.discovery",
+        "value": {
+          "status": 200,
+          "json": true,
+          "hasTfe": true
+        }
+      },
+      "target": {
+        "id": "bff.discovery",
+        "value": {
+          "status": 200,
+          "json": true,
+          "hasTfe": true
+        }
+      }
+    },
+    {
+      "id": "bff.discovery-rewrite",
+      "title": "Web BFF internal prefix stripping",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "bff.discovery-rewrite",
+        "value": {
+          "status": 200,
+          "json": true,
+          "hasTfe": true
+        }
+      },
+      "target": {
+        "id": "bff.discovery-rewrite",
+        "value": {
+          "status": 200,
+          "json": true,
+          "hasTfe": true
+        }
+      }
+    },
+    {
+      "id": "bff.workspace-anonymous",
+      "title": "Web BFF anonymous workspace request",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "bff.workspace-anonymous",
+        "value": {
+          "status": 401,
+          "json": true,
+          "hasErrors": true
+        }
+      },
+      "target": {
+        "id": "bff.workspace-anonymous",
+        "value": {
+          "status": 401,
+          "json": true,
+          "hasErrors": true
+        }
+      }
+    },
+    {
+      "id": "bff.workspace-list",
+      "title": "Web BFF authenticated workspace request",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "bff.workspace-list",
+        "value": {
+          "status": 200,
+          "json": true,
+          "hasData": true
+        }
+      },
+      "target": {
+        "id": "bff.workspace-list",
+        "value": {
+          "status": 200,
+          "json": true,
+          "hasData": true
+        }
+      }
+    },
+    {
+      "id": "listener.pool",
+      "title": "Listener pool create and read",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "listener.pool",
+        "value": {
+          "createStatus": 201,
+          "resourceType": true,
+          "hasId": true,
+          "nameMatches": true,
+          "readStatus": 200,
+          "readMatches": true
+        }
+      },
+      "target": {
+        "id": "listener.pool",
+        "value": {
+          "createStatus": 201,
+          "resourceType": true,
+          "hasId": true,
+          "nameMatches": true,
+          "readStatus": 200,
+          "readMatches": true
+        }
+      }
+    },
+    {
+      "id": "listener.pool-anonymous",
+      "title": "Anonymous listener pool access",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "listener.pool-anonymous",
+        "value": {
+          "status": 401,
+          "hasErrors": true
+        }
+      },
+      "target": {
+        "id": "listener.pool-anonymous",
+        "value": {
+          "status": 401,
+          "hasErrors": true
+        }
+      }
+    },
+    {
+      "id": "listener.join-token",
+      "title": "Listener pool join-token issuance",
+      "result": "fail",
+      "implementation": "observed",
+      "local": "fail",
+      "hosted": "not-run",
+      "source": {
+        "id": "listener.join-token",
+        "value": {
+          "poolStatus": 201,
+          "status": 201,
+          "resourceType": true,
+          "hasToken": true
+        }
+      },
+      "target": {
+        "id": "listener.join-token",
+        "value": {
+          "poolStatus": 201,
+          "status": 201,
+          "resourceType": false,
+          "hasToken": true
+        }
+      }
+    },
+    {
+      "id": "run.configured-cancellation",
+      "title": "Cancel a configured run",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "run.configured-cancellation",
+        "value": {
+          "executionMode": "agent",
+          "workspaceStatus": 201,
+          "configStatus": 201,
+          "uploadStatus": 200,
+          "runStatus": 201,
+          "cancelStatus": 200,
+          "readStatus": 200,
+          "stateStatus": 404,
+          "uploadSameOrigin": true,
+          "cancelled": true
+        }
+      },
+      "target": {
+        "id": "run.configured-cancellation",
+        "value": {
+          "executionMode": "agent",
+          "workspaceStatus": 201,
+          "configStatus": 201,
+          "uploadStatus": 200,
+          "runStatus": 201,
+          "cancelStatus": 200,
+          "readStatus": 200,
+          "stateStatus": 404,
+          "uploadSameOrigin": true,
+          "cancelled": true
+        }
+      }
+    },
+    {
+      "id": "opentofu.discovery-init",
+      "title": "OpenTofu 1.12.4 discovery and init",
+      "result": "pass",
+      "implementation": "observed",
+      "local": "pass",
+      "hosted": "not-run",
+      "source": {
+        "id": "opentofu.discovery-init",
+        "value": {
+          "initExit": 0,
+          "initSucceeded": true,
+          "initSignaled": false
+        }
+      },
+      "target": {
+        "id": "opentofu.discovery-init",
+        "value": {
+          "initExit": 0,
+          "initSucceeded": true,
+          "initSignaled": false
+        }
+      }
+    },
+    {
+      "id": "opentofu.managed-speculative-plan",
+      "title": "OpenTofu managed speculative plan",
+      "result": "blocked",
+      "implementation": "undetermined",
+      "local": "blocked",
+      "hosted": "not-run",
+      "source": {
+        "id": "opentofu.managed-speculative-plan",
+        "blocked": "fixture capability unavailable"
+      },
+      "target": {
+        "id": "opentofu.managed-speculative-plan",
+        "blocked": "fixture capability unavailable"
+      }
+    },
+    {
+      "id": "bff.sse",
+      "title": "Web BFF workspace event stream and reconnect",
+      "result": "unimplemented",
+      "implementation": "unimplemented",
+      "local": "unimplemented",
+      "hosted": "not-run",
+      "source": {
+        "id": "bff.sse",
+        "value": {
+          "status": 200,
+          "reconnectStatus": 200,
+          "stream": true,
+          "keepalive": true,
+          "reconnected": true
+        }
+      },
+      "target": {
+        "id": "bff.sse",
+        "value": {
+          "status": 404,
+          "reconnectStatus": 404,
+          "stream": false,
+          "keepalive": false,
+          "reconnected": false
+        }
+      }
+    },
+    {
+      "id": "listener.join-heartbeat",
+      "title": "Listener join and signed heartbeat",
+      "result": "fail",
+      "implementation": "observed",
+      "local": "fail",
+      "hosted": "not-run",
+      "source": {
+        "id": "listener.join-heartbeat",
+        "value": {
+          "joinStatus": 201,
+          "heartbeatStatus": 200,
+          "hasIdentity": true
+        }
+      },
+      "target": {
+        "id": "listener.join-heartbeat",
+        "value": {
+          "joinStatus": 201,
+          "heartbeatStatus": 204,
+          "hasIdentity": true
+        }
+      }
+    },
+    {
+      "id": "listener.job-stop-recovery",
+      "title": "Listener job stop and recovery",
+      "result": "blocked",
+      "implementation": "undetermined",
+      "local": "blocked",
+      "hosted": "not-run",
+      "source": {
+        "id": "listener.job-stop-recovery",
+        "blocked": "fixture capability unavailable"
+      },
+      "target": {
+        "id": "listener.job-stop-recovery",
+        "blocked": "fixture capability unavailable"
+      }
+    }
+  ]
+}

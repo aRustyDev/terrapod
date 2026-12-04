@@ -134,14 +134,8 @@ before(async () => {
         ...(["GET", "HEAD"].includes(req.method) ? {} : { body: Readable.toWeb(req), duplex: "half" }),
         redirect: "manual",
       });
-      if (process.env.TP_TRACE_REMOTE) {
-        const url = new URL(req.url, "http://fixture");
-        console.log(JSON.stringify({
-          event: "fixture-request", method: req.method,
-          path: url.pathname.replace(/~[^/]+/g, "~[redacted]"),
-          queryParameters: [...url.searchParams.keys()], status: upstream.status,
-        }));
-      }
+      if (process.env.TP_TRACE_REMOTE) console.log("fixture request", req.method, req.url.split("?")[0].replace(/~[^/]+/g, "~[redacted]"),
+        [...new URL(req.url, "http://fixture").searchParams.keys()], upstream.status);
       if (fault === "after") {
         await upstream.arrayBuffer();
         res.writeHead(503).end();
@@ -225,7 +219,6 @@ function fixture(serial, lineage = "test-lineage", extra = "") {
 }
 
 function reserve(id, bytes, serial, lineage = "test-lineage", token = admin) {
-  // TFE requires an MD5 wire checksum for these synthetic state bytes.
   const md5 = createHash("md5").update(bytes).digest("hex");
   return request(api + "/workspaces/" + id + "/state-versions", "POST",
     { data: { type: "state-versions", attributes: { serial, lineage, md5 } } }, token);
@@ -681,7 +674,7 @@ test("rollback streams and encrypts a fresh version, preserves history and conve
 test("write-only identities cannot read historical state through rollback or receive download grants", async () => {
   const ws = await newWorkspace("rollback-write-only", "local");
   assert.equal((await lock(ws)).status, 200);
-  const bytes = fixture(0, "rollback-write-only", "historical-state-sample");
+  const bytes = fixture(0, "rollback-write-only", "historical-secret");
   const pending = await attributes(await reserve(ws, bytes, 0, "rollback-write-only"), 201);
   assert.equal((await upload(pending, bytes)).status, 200);
   const baseline = await current(ws);
@@ -728,7 +721,7 @@ test("rollback rejects revoked read, write and token authorization after encrypt
 test("rollback rechecks state-read immediately before streaming the historical source", async () => {
   const ws = await newWorkspace("rollback-source-read-revoked", "local");
   assert.equal((await lock(ws)).status, 200);
-  const bytes = fixture(0, "rollback-source-read", "historical-state-sample");
+  const bytes = fixture(0, "rollback-source-read", "historical-secret");
   const pending = await attributes(await reserve(ws, bytes, 0, "rollback-source-read"), 201);
   assert.equal((await upload(pending, bytes)).status, 200);
   const baseline = await current(ws);
@@ -751,7 +744,7 @@ test("rollback rechecks state-read immediately before streaming the historical s
 test("rollback receipt cannot issue a download grant after state-read revocation", async () => {
   const ws = await newWorkspace("rollback-receipt-read-revoked", "local");
   assert.equal((await lock(ws)).status, 200);
-  const bytes = fixture(0, "rollback-receipt", "historical-state-sample");
+  const bytes = fixture(0, "rollback-receipt", "historical-secret");
   const pending = await attributes(await reserve(ws, bytes, 0, "rollback-receipt"), 201);
   assert.equal((await upload(pending, bytes)).status, 200);
   const baseline = await current(ws);
@@ -1125,6 +1118,7 @@ async function exerciseStockClient(binary, name) {
     'host "terrapod.example" {',
     '  services = { "tfe.v2" = "' + control + api + '/" }',
     "}",
+    'credentials "terrapod.example" { token = "' + token + '" }',
   ].join("\n"));
   await writeFile(join(dir, "main.tf"), [
     "terraform {",
@@ -1137,7 +1131,7 @@ async function exerciseStockClient(binary, name) {
     'resource "terraform_data" "example" { input = "from-stock-tofu" }',
   ].join("\n"));
   const opts = {
-    cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_TOKEN_terrapod_example: token, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" },
+    cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" },
     timeout: 30_000,
   };
   await run(binary, ["init", "-no-color", "-input=false"], opts);
@@ -1182,7 +1176,7 @@ test("stock OpenTofu remote plan and apply run through the controller", {
       if (ready) {
         try {
           await run(process.execPath, [new URL("../runner/once.mjs", import.meta.url).pathname.replaceAll("%20", " ")], {
-            env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" }, timeout: 60_000,
+            env: { ...process.env, TP_CONTROL_URL: control, TP_TRANSFER_URL: transfer, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" }, timeout: 60_000,
           });
         } catch (error) { workerError = error; stopped = true; }
       } else await delay(100);
@@ -1341,7 +1335,7 @@ test("managed execution applies the reviewed native OpenTofu plan and commits th
   }), 201);
   const admitted = await admit();
   const launch = () => run(process.execPath, [new URL("../runner/once.mjs", import.meta.url).pathname.replaceAll("%20", " ")], {
-    env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" },
+    env: { ...process.env, TP_CONTROL_URL: control, TP_TRANSFER_URL: transfer, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true" },
   });
   await launch();
   const planned = await attributes(await request(runPath + admitted.id), 200);

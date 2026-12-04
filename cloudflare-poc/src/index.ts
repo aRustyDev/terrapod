@@ -1,3 +1,4 @@
+import { isFixtureTransfer } from "./fixture-transfers";
 import { DurableObject } from "cloudflare:workers";
 import { handle, sweepExpiredTransfers, type ControlEnv, type StateEvent, type Workspace } from "./control";
 import { HttpError, json, now } from "./http";
@@ -127,6 +128,9 @@ export default {
       });
     }
     try {
+      if (env.FIXTURE_HTTP_TRANSFERS === "true" && env.COMPUTE && isFixtureTransfer(request)) {
+        return env.COMPUTE.fetch(request);
+      }
       const result = await handle(request, env);
       const pathname = new URL(request.url).pathname;
       if (result.ok && request.method === "POST" && pathname.includes("/commit/") &&
