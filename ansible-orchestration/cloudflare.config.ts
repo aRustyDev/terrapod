@@ -15,7 +15,7 @@ export default defineConfig(({ mode }) => {
   }
   const scoped = process.env.TP_ANSIBLE_SCOPED_CREDENTIALS === "1";
   if (scoped && !native) throw new Error("Scoped credentials require isolated Container mode");
-  const app = native ? defineContainer({ name: name + "-runner", image: { reference: image! }, instanceType: "standard-1", maxInstances: 1 }) : null;
+  const app = native ? defineContainer({ name: name + "-runner", image: { reference: image! }, instanceType: "standard-1", maxInstances: 2 }) : null;
   return { ...(app ? { containers: [app] } : {}), worker: {
     name,
     entrypoint: app ? "./src/native-worker.ts" : "./src/worker.ts",

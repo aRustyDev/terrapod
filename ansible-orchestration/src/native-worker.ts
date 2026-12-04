@@ -13,13 +13,14 @@ export class NativeRunner extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const container = this.ctx.container;
       if (!container) throw new Error("Missing native Container binding");
-      if (container.running || await this.ctx.storage.get("started")) return;
+      // The controller admits dispatch only for queued work, and D1 claims
+      // each node atomically. A failed start may be dispatched again.
+      if (container.running) return;
       const token = parseFixture(this.env.FIXTURE_CREDENTIALS).runners.find(item => item.id === "runner")?.token;
       const digest = this.env.NATIVE_IMAGE.split("@")[1];
       if (!token || !/^sha256:[a-f0-9]{64}$/.test(digest) || !this.env.NATIVE_ORIGIN.endsWith(".workers.dev")) {
         throw new Error("Native fixture configuration unavailable");
       }
-      await this.ctx.storage.put("started", true);
       container.start({ enableInternet: true, env: {
         TERRAPOD_URL: this.env.NATIVE_ORIGIN,
         TERRAPOD_POOL_TOKEN: token,
