@@ -48,7 +48,7 @@ async function go() {
   const coordinate = "rsc.io/quote@v1.5.2";
   const { stdout } = await run(executable ?? "go", ["mod", "download", "-json", coordinate], {
     GOENV: "off", GOPROXY: proxy.href, GOSUMDB: "sum.golang.org", GONOSUMDB: "", GONOPROXY: "", GOPRIVATE: "",
-    GOWORK: "off", GOTOOLCHAIN: "local", GOMODCACHE: join(work, "modules"), GOPATH: join(work, "gopath"),
+    GOWORK: "off", GOTOOLCHAIN: "local", GOFLAGS: "-modcacherw", GOMODCACHE: join(work, "modules"), GOPATH: join(work, "gopath"),
     GOCACHE: join(work, "build"), GOTELEMETRYDIR: join(work, "telemetry"), GOTELEMETRY: "off",
   });
   const result = JSON.parse(stdout);

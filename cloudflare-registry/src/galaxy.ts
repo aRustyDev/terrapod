@@ -15,6 +15,9 @@ async function document(env:RegistryEnv,ns:string,name:string,kind:string,upstre
 }
 
 async function galaxyArtifact(env: RegistryEnv, initial: URL): Promise<Response> {
+ const publicGalaxy = 'https://galaxy.ansible.com';
+ const publishedContent = 'https://ansible-galaxy-ng.s3.dualstack.us-east-1.amazonaws.com';
+ const redirectOrigins = new Set([initial.origin, ...(initial.origin === publicGalaxy ? [publishedContent] : [])]);
  let current = initial;
  for (let hop = 0; hop <= 3; hop++) {
   const response = await upstreamFetch(env, current);
@@ -23,7 +26,7 @@ async function galaxyArtifact(env: RegistryEnv, initial: URL): Promise<Response>
   await response.body?.cancel();
   if (!location || hop === 3) break;
   const next = new URL(location, current);
-  if (next.origin !== initial.origin || next.username || next.password) break;
+  if (!redirectOrigins.has(next.origin) || next.username || next.password) break;
   current = next;
  }
  throw new HttpError(502, 'Galaxy artifact redirect is unavailable');
