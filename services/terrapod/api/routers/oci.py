@@ -130,7 +130,9 @@ async def _authorised_repository(
             # Freshly created and owned by this user, so the capability check
             # below will pass — but it is left to run rather than
             # short-circuited, so there is exactly one place deciding access.
-            repository = await registry_service.ensure_repository(db, name, owner_email=user.email or None)
+            repository = await registry_service.ensure_repository(
+                db, name, owner_email=user.email or None
+            )
         else:
             raise OCIError(NAME_UNKNOWN, detail={"name": name})
 
