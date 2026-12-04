@@ -2,7 +2,7 @@
 
 ## Phase 1 controller
 
-Apply the additive configure migrations to the isolated review database. The dedicated staging fixture has its own entrypoint. In the Phase 1 Worker, enable the routes with `CONFIGURE_ENABLED=true`, an explicit `CONFIGURE_POOL_ID`, and a fresh `CONFIGURE_POOL_TOKEN`. Keep the D1 writer and existing workspaces under the controller's existing authorization. Configure credentials and callbacks have a distinct lease scope from plan and apply.
+Apply the additive configure migrations to the isolated review database. The dedicated staging fixture has its own entrypoint. In the Phase 1 Worker, enable the routes with `CONFIGURE_ENABLED=true`, an explicit `CONFIGURE_POOL_ID`, and a fresh `CONFIGURE_POOL_TOKEN`. Keep the D1 writer and existing workspaces under the controller's existing authorization. Configure credentials and callbacks have a distinct lease scope from plan and apply. Drain active Configure attempts before disabling the opt-in so their workflows and commit statuses can settle.
 
 - `POST /api/v1/workspaces/{workspace}/configure-runs` admits standalone configure against an uploaded configuration version using `run:apply`.
 - Beta.7 clients can send `is-configure: true` to native `POST /api/v1/runs` with the workspace relationship. The controller resolves the workspace recipe, pins the requested or latest uploaded configuration version, and applies the optional playbook and limit within the hard limit.
