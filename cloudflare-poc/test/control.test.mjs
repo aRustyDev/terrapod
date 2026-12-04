@@ -1285,7 +1285,7 @@ async function stockExtraFixture(binary, name, useAdmin = false) {
     '    organization = "default"', '    workspaces { name = "' + name + '" }', "  }", "}",
     'resource "terraform_data" "probe" { input = "contract" }',
   ].join("\n"));
-  const opts = { cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" }, timeout: 30_000 };
+  const opts = { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" }, timeout: 30_000 };
   await run(binary, ["init", "-no-color", "-input=false"], opts);
   return { id, opts };
 }
@@ -1297,15 +1297,21 @@ for (const [engine, binary] of [["OpenTofu", process.env.TP_TOFU_BIN], ["Terrafo
     assert.match((await run(binary, ["state", "list"], opts)).stdout, /terraform_data\.probe/);
   });
   test(`stock ${engine} respects workspace locks and force-unlock`, { skip: !binary, timeout: 90_000 }, async () => {
-    const { id, opts } = await stockExtraFixture(binary, "stock-lock-" + engine.toLowerCase(), true);
+    const name = "stock-lock-" + engine.toLowerCase();
+    const { id, opts } = await stockExtraFixture(binary, name, true);
+    const lockId = "default/" + name;
     assert.equal((await lock(id)).status, 200);
     assert.equal((await attributes(await request(api + "/workspaces/" + id), 200)).attributes.locked, true);
-    await assert.rejects(run(binary, ["plan", "-no-color", "-input=false"], opts), error => { assert.match(error.stderr, /lock/i); return true; });
+    await assert.rejects(run(binary, ["plan", "-no-color", "-input=false"], opts), error => {
+      assert.match(error.stderr, /lock/i);
+      assert.ok(error.stderr.includes(lockId), "CLI did not report the fixture lock ID");
+      return true;
+    });
     await assert.rejects(run(binary, ["force-unlock", "-force", id], opts), error => {
       assert.match(error.stderr, /does not match existing lock ID/); return true;
     });
     assert.equal((await attributes(await request(api + "/workspaces/" + id), 200)).attributes.locked, true);
-    await run(binary, ["force-unlock", "-force", "default/stock-lock-" + engine.toLowerCase()], opts);
+    await run(binary, ["force-unlock", "-force", lockId], opts);
     assert.equal((await attributes(await request(api + "/workspaces/" + id), 200)).attributes.locked, false);
     await run(binary, ["plan", "-no-color", "-input=false"], opts);
   });
