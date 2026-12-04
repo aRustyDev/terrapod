@@ -1,0 +1,12 @@
+{
+  "scenario": "warm",
+  "environment": "local-miniflare",
+  "fault": "canonical fixture unavailable",
+  "recoveredSequence": 4,
+  "rpoMs": 176,
+  "rtoMs": 230,
+  "missingAcknowledged": [],
+  "missingReconciled": [],
+  "rpoStatus": "pass",
+  "rtoStatus": "pass"
+}

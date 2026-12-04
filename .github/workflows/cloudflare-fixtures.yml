@@ -24,6 +24,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: node --test --test-concurrency=1 test/*.test.mjs
+      - run: node --test recovery/import.test.mjs recovery/hosted/*.test.mjs recovery/hosted/control/*.test.mjs
+      - run: python3 -B -m unittest discover -s recovery/source
       - run: go test ./...
         working-directory: cloudflare-poc/transfer
       - run: go test ./...

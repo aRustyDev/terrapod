@@ -1,0 +1,3104 @@
+{
+  "blobClasses": {
+    "binary_cache": {
+      "definition": {
+        "name": "'binary_cache'",
+        "prefixes": "('cache/binaries/',)",
+        "resolver": "_resolve_binary_cache",
+        "sealed_is_fatal": "True",
+        "tier": "REDERIVABLE"
+      },
+      "disposition": "deferred"
+    },
+    "configuration_versions": {
+      "definition": {
+        "name": "'configuration_versions'",
+        "prefixes": "('config/',)",
+        "resolver": "_resolve_config_versions",
+        "tier": "IRREPLACEABLE"
+      },
+      "disposition": "export state and uploaded configurations only"
+    },
+    "cost_pricesheet": {
+      "definition": {
+        "name": "'cost_pricesheet'",
+        "prefixes": "('cache/cost/',)",
+        "sealed_is_fatal": "True",
+        "tier": "REDERIVABLE",
+        "unverifiable_reason": "'A single cache object with no row behind it; a node that has never estimated a cost legitimately has none.'"
+      },
+      "disposition": "deferred"
+    },
+    "deleted_workspace_markers": {
+      "definition": {
+        "name": "'deleted_workspace_markers'",
+        "prefixes": "(keys.DELETED_MARKER_PREFIX,)",
+        "tier": "HISTORY",
+        "unverifiable_reason": "\"A marker's whole point is that the workspace it names no longer has rows \u2014 there is nothing left to promise it exists, so an absent one is not a finding.\""
+      },
+      "disposition": "deferred"
+    },
+    "module_overrides": {
+      "definition": {
+        "name": "'module_overrides'",
+        "prefixes": "('module_overrides/',)",
+        "tier": "REDERIVABLE",
+        "unverifiable_reason": "\"Built per pull-request commit for impact analysis and referenced from a run's JSON column rather than a row of its own.\""
+      },
+      "disposition": "deferred"
+    },
+    "package_cache": {
+      "definition": {
+        "name": "'package_cache'",
+        "prefixes": "('cache/packages/',)",
+        "resolver": "_resolve_package_cache",
+        "sealed_is_fatal": "True",
+        "tier": "REDERIVABLE"
+      },
+      "disposition": "deferred"
+    },
+    "platform_provider_cache": {
+      "definition": {
+        "name": "'platform_provider_cache'",
+        "prefixes": "('cache/provider/terrapod/',)",
+        "sealed_is_fatal": "True",
+        "tier": "REDERIVABLE",
+        "unverifiable_reason": "\"The Terrapod provider is cached on demand from GitHub Releases with no row recording it, so the store's own listing is the only account of what is there.\""
+      },
+      "disposition": "deferred"
+    },
+    "provider_cache": {
+      "definition": {
+        "name": "'provider_cache'",
+        "prefixes": "('cache/providers/',)",
+        "resolver": "_resolve_provider_cache",
+        "sealed_is_fatal": "True",
+        "tier": "REDERIVABLE"
+      },
+      "disposition": "deferred"
+    },
+    "registry_modules": {
+      "definition": {
+        "name": "'registry_modules'",
+        "prefixes": "('registry/modules/',)",
+        "resolver": "_resolve_modules",
+        "tier": "IRREPLACEABLE"
+      },
+      "disposition": "deferred"
+    },
+    "registry_providers": {
+      "definition": {
+        "name": "'registry_providers'",
+        "prefixes": "('registry/providers/',)",
+        "resolver": "_resolve_provider_binaries",
+        "tier": "IRREPLACEABLE"
+      },
+      "disposition": "deferred"
+    },
+    "run_logs": {
+      "definition": {
+        "name": "'run_logs'",
+        "prefixes": "('logs/',)",
+        "tier": "HISTORY",
+        "unverifiable_reason": "'A run writes logs only once it reaches the phase that produces them, so no row promises the object exists and an absent one is not a finding.'"
+      },
+      "disposition": "deferred"
+    },
+    "run_plans": {
+      "definition": {
+        "name": "'run_plans'",
+        "prefixes": "('plans/',)",
+        "tier": "HISTORY",
+        "unverifiable_reason": "'Which of the plan artifacts a run has \u2014 tfplan, JSON output, lock file, artifacts tarball, cost estimate \u2014 depends on how far it got and what it produced, so presence cannot be derived from the run row.'"
+      },
+      "disposition": "deferred"
+    },
+    "run_vars": {
+      "definition": {
+        "name": "'run_vars'",
+        "prefixes": "('runs/',)",
+        "tier": "HISTORY",
+        "unverifiable_reason": "'Written only for runs that had variables to render.'"
+      },
+      "disposition": "deferred"
+    },
+    "state": {
+      "definition": {
+        "encrypted_at_rest": "True",
+        "name": "'state'",
+        "prefixes": "('state/',)",
+        "resolver": "_resolve_state",
+        "tier": "IRREPLACEABLE"
+      },
+      "disposition": "export state and uploaded configurations only"
+    },
+    "state_index": {
+      "definition": {
+        "name": "'state_index'",
+        "prefixes": "('state/index.yaml',)",
+        "resolver": "_resolve_state_index",
+        "tier": "IRREPLACEABLE"
+      },
+      "disposition": "deferred"
+    },
+    "uploaded_artifacts": {
+      "definition": {
+        "default_mode": "COPY",
+        "name": "'uploaded_artifacts'",
+        "prefixes": "(keys.UPLOADS_PREFIX,)",
+        "resolver": "_resolve_uploaded_artifacts",
+        "tier": "IRREPLACEABLE"
+      },
+      "disposition": "deferred"
+    },
+    "vcs_archives": {
+      "definition": {
+        "name": "'vcs_archives'",
+        "prefixes": "('vcs_archives/',)",
+        "tier": "REDERIVABLE",
+        "unverifiable_reason": "'A content-addressed cache with no table behind it; entries come and go with the commits that produced them.'"
+      },
+      "disposition": "deferred"
+    }
+  },
+  "configClassesAndKeys": {
+    "AIArchitectureAuthConfig": [
+      "api_key",
+      "aws_region",
+      "aws_role_arn",
+      "aws_session_name",
+      "aws_external_id"
+    ],
+    "AIArchitectureConfig": [
+      "enabled",
+      "model",
+      "api_base",
+      "max_output_tokens",
+      "request_timeout_seconds",
+      "daily_token_budget",
+      "context",
+      "followup_max_messages",
+      "followup_max_output_tokens",
+      "auth"
+    ],
+    "AIOnboardingAuthConfig": [
+      "api_key",
+      "aws_region",
+      "aws_role_arn",
+      "aws_session_name",
+      "aws_external_id"
+    ],
+    "AIOnboardingConfig": [
+      "enabled",
+      "model",
+      "api_base",
+      "max_output_tokens",
+      "request_timeout_seconds",
+      "daily_token_budget",
+      "auth"
+    ],
+    "AIPolicyConfig": [
+      "enabled",
+      "enforcement_level",
+      "risk_threshold",
+      "deny_criteria"
+    ],
+    "AISummaryAuthConfig": [
+      "api_key",
+      "aws_region",
+      "aws_role_arn",
+      "aws_session_name",
+      "aws_external_id"
+    ],
+    "AISummaryConfig": [
+      "enabled",
+      "model",
+      "api_base",
+      "summary_language",
+      "max_output_tokens",
+      "request_timeout_seconds",
+      "daily_token_budget",
+      "code_context_max_bytes",
+      "plan_json_max_bytes",
+      "code_diff_max_bytes",
+      "followup_max_messages_per_run",
+      "followup_max_output_tokens",
+      "auth",
+      "context",
+      "policy"
+    ],
+    "AISummaryContextConfig": [
+      "prompt_prefix",
+      "fleet_context",
+      "prompt_suffix"
+    ],
+    "AgentPoolsConfig": [
+      "listener_cert_ttl_seconds",
+      "ca_algorithm",
+      "require_listener_proof_of_possession",
+      "default_join_token_max_uses",
+      "default_join_token_ttl_seconds"
+    ],
+    "AnsibleConfig": [
+      "ee_repository",
+      "execution_environments",
+      "availability_ttl_seconds"
+    ],
+    "ArtifactRetentionConfig": [
+      "enabled",
+      "poll_interval_seconds",
+      "batch_size",
+      "state_versions_keep",
+      "deleted_workspace_retention_days",
+      "run_artifacts_retention_days",
+      "config_versions_retention_days",
+      "config_versions_keep",
+      "provider_cache_retention_days",
+      "binary_cache_retention_days",
+      "package_cache_retention_days",
+      "module_overrides_retention_days"
+    ],
+    "AuditConfig": [
+      "retention_days"
+    ],
+    "AuthConfig": [
+      "local_enabled",
+      "callback_base_url",
+      "legacy_callback_url",
+      "sso",
+      "oidc_issuer",
+      "session_ttl_hours",
+      "session_absolute_ttl_hours",
+      "peer_token_ttl_hours",
+      "api_token_max_ttl_hours",
+      "service_token_max_ttl_hours",
+      "token_expiry_warning_days",
+      "bound_token_idle_days",
+      "login_token_ttl_hours",
+      "require_external_sso_for_roles"
+    ],
+    "AzureConfig": [
+      "account_name",
+      "container_name",
+      "prefix",
+      "presigned_url_expiry_seconds"
+    ],
+    "BackupConfig": [
+      "prefix",
+      "retention_keep",
+      "retention_days"
+    ],
+    "BinaryCacheConfig": [
+      "terraform_mirror_url",
+      "tofu_mirror_url",
+      "terragrunt_mirror_url",
+      "terraform_version_index_url",
+      "tofu_version_index_url",
+      "terragrunt_version_index_url",
+      "pulumi_mirror_url",
+      "node_version_index_url",
+      "dotnet_mirror_url",
+      "dotnet_version_index_url",
+      "go_mirror_url",
+      "go_version_index_url",
+      "node_mirror_url",
+      "pulumi_version_index_url",
+      "allow_prerelease",
+      "verify",
+      "signing_keys"
+    ],
+    "CORSConfig": [
+      "allow_origins",
+      "allow_credentials",
+      "allow_methods",
+      "allow_headers"
+    ],
+    "CatalogConfig": [
+      "enabled"
+    ],
+    "ClaimsToRolesMapping": [
+      "claim",
+      "value",
+      "roles"
+    ],
+    "CommitStatusConfig": [
+      "plan_name",
+      "policy_name",
+      "apply_name",
+      "enabled",
+      "per_workspace"
+    ],
+    "ComponentStatusConfig": [
+      "enabled",
+      "interval_seconds",
+      "read_nodes",
+      "namespace",
+      "instance"
+    ],
+    "ContentAllowlistConfig": [
+      "mode",
+      "packages",
+      "ecosystems"
+    ],
+    "CostEstimationConfig": [
+      "enabled",
+      "prices_url",
+      "prices_sha256",
+      "prices_max_compressed_bytes",
+      "prices_max_decompressed_bytes",
+      "default_region"
+    ],
+    "DatabaseConfig": [
+      "pool_size",
+      "max_overflow",
+      "pool_pre_ping",
+      "pool_recycle",
+      "pool_timeout",
+      "connect_timeout",
+      "command_timeout",
+      "auth_mode",
+      "aws_iam_region",
+      "ssl_mode",
+      "ssl_root_cert"
+    ],
+    "DriftDetectionConfig": [
+      "enabled",
+      "poll_interval_seconds",
+      "min_workspace_interval_seconds"
+    ],
+    "EncryptionConfig": [
+      "enabled",
+      "provider",
+      "vault_address",
+      "vault_mount",
+      "vault_key_name",
+      "vault_namespace",
+      "aws_kms_key_id",
+      "aws_kms_region"
+    ],
+    "FilesystemConfig": [
+      "root_dir",
+      "presigned_url_expiry_seconds",
+      "hmac_secret",
+      "base_url"
+    ],
+    "GCSConfig": [
+      "bucket",
+      "prefix",
+      "project_id",
+      "service_account_email",
+      "presigned_url_expiry_seconds"
+    ],
+    "GitHubWebhookConfig": [
+      "webhook_secret"
+    ],
+    "GitLabConfig": [
+      "webhook_secret",
+      "allow_token_delivery_to_runners"
+    ],
+    "HABlobsConfig": [
+      "mode",
+      "classes",
+      "interval_seconds",
+      "concurrency",
+      "max_bytes_per_second",
+      "max_bytes_per_cycle"
+    ],
+    "HAConfig": [
+      "role",
+      "node_name",
+      "probe_url",
+      "peer",
+      "replication",
+      "blobs",
+      "component_status",
+      "probe_interval_seconds",
+      "probe_threshold"
+    ],
+    "HAPeerConfig": [
+      "url",
+      "client_id",
+      "client_secret",
+      "inbound"
+    ],
+    "HAPeerInboundConfig": [
+      "client_id",
+      "client_secret",
+      "name"
+    ],
+    "HAProbeUrlConfig": [
+      "internal",
+      "external"
+    ],
+    "HAReplicationConfig": [
+      "enabled",
+      "interval_seconds",
+      "batch_size",
+      "retention_days"
+    ],
+    "MetricsConfig": [
+      "enabled"
+    ],
+    "ModuleAutodiscoveryConfig": [
+      "tree_listings_per_cycle",
+      "max_repositories",
+      "tree_quota_floor_percent",
+      "enumeration_quota_floor_percent",
+      "time_budget_seconds"
+    ],
+    "ModuleInterfaceConfig": [
+      "enabled"
+    ],
+    "NotificationsConfig": [
+      "enabled",
+      "delivery_timeout_seconds",
+      "max_delivery_responses",
+      "smtp"
+    ],
+    "OCIGarbageCollectionConfig": [
+      "enabled",
+      "grace_hours"
+    ],
+    "OCIRegistryConfig": [
+      "upstreams",
+      "gc",
+      "mirror_tag_ttl_hours",
+      "upload_session_timeout_hours"
+    ],
+    "OCIUpstreamConfig": [
+      "host",
+      "api_url",
+      "username",
+      "signer_identity",
+      "signer_issuer",
+      "require_attestation"
+    ],
+    "OIDCIssuerConfig": [
+      "enabled",
+      "public_url",
+      "audiences",
+      "signing_key_pem",
+      "signing_key_pem_next",
+      "subject_format",
+      "require_phase",
+      "require_assigned_pool",
+      "token_ttl_seconds",
+      "key_propagation_seconds",
+      "retired_key_grace_seconds"
+    ],
+    "OIDCProviderConfig": [
+      "name",
+      "display_name",
+      "issuer_url",
+      "client_id",
+      "client_secret",
+      "scopes",
+      "audience",
+      "groups_claim",
+      "role_prefixes",
+      "claims_to_roles",
+      "require_email_verified"
+    ],
+    "OutboundRequestsConfig": [
+      "allowed_hosts",
+      "allowed_cidrs",
+      "block_private_addresses"
+    ],
+    "PackageCacheConfig": [
+      "pypi",
+      "npm",
+      "pulumi",
+      "go",
+      "nuget",
+      "galaxy"
+    ],
+    "PackageEcosystemConfig": [
+      "upstream",
+      "mirrors"
+    ],
+    "PlatformToolsConfig": [
+      "opa_version",
+      "trivy_version",
+      "checkov_version",
+      "syft_version",
+      "opa_mirror_url",
+      "trivy_mirror_url",
+      "syft_mirror_url",
+      "checkov_mirror_url",
+      "checkov_checksum_api_url",
+      "verify"
+    ],
+    "ProviderCacheConfig": [
+      "upstream_registries",
+      "warm_on_first_request",
+      "platforms",
+      "verify",
+      "allow_unsigned"
+    ],
+    "RBACConfig": [
+      "owner_grants_admin"
+    ],
+    "RateLimitConfig": [
+      "enabled",
+      "requests_per_minute",
+      "authenticated_requests_per_minute",
+      "runner_requests_per_minute",
+      "auth_requests_per_minute",
+      "distinct_credentials_per_minute",
+      "trusted_proxy_cidrs"
+    ],
+    "RedisConfig": [
+      "auth_mode",
+      "username",
+      "aws_iam_region",
+      "aws_cache_name"
+    ],
+    "RegistryConfig": [
+      "content_allowlist",
+      "cache_only",
+      "signing_key",
+      "provider_cache",
+      "binary_cache",
+      "platform_tools",
+      "module_interface",
+      "oci",
+      "package_cache",
+      "module_autodiscovery"
+    ],
+    "RunnerArtifactsConfig": [
+      "plan_artifacts_max_bytes"
+    ],
+    "RunnerConfig": [
+      "image",
+      "server_url",
+      "default_terraform_version",
+      "default_pulumi_version",
+      "default_execution_backend",
+      "listener_name",
+      "runner_namespace",
+      "listener_namespace",
+      "credentials_secret_name",
+      "health_port",
+      "public_api_url",
+      "listener_cert_ttl_seconds",
+      "go_sumdb",
+      "heartbeat_interval",
+      "max_concurrent",
+      "poll_interval",
+      "sse_read_timeout",
+      "sse_max_age",
+      "sse_retry_interval",
+      "service_account_name",
+      "apply_service_account_name",
+      "configure_service_account_name",
+      "configure",
+      "azure_workload_identity",
+      "ttl_seconds_after_finished",
+      "debug_linger_seconds",
+      "termination_grace_period_seconds",
+      "token_ttl_seconds",
+      "max_token_ttl_seconds",
+      "node_selector",
+      "tolerations",
+      "affinity",
+      "pod_annotations",
+      "priority_class_name",
+      "topology_spread_constraints",
+      "pod_security_context",
+      "image_pull_secrets",
+      "extra_env",
+      "extra_env_from",
+      "host_aliases",
+      "extra_volumes",
+      "extra_volume_mounts",
+      "proxy",
+      "ca_bundle_enabled",
+      "ca_bundle_source_path",
+      "stale_timeout_seconds",
+      "launch_timeout_seconds",
+      "ee_startup_timeout_seconds",
+      "configure_timeout_minutes",
+      "configure_no_progress_seconds",
+      "drift_max_duration_seconds",
+      "lifecycle_destroy_retries",
+      "lifecycle_destroy_retry_backoff_seconds",
+      "configure_retries",
+      "configure_retry_backoff_seconds",
+      "hooks_enabled"
+    ],
+    "RunnerImageConfig": [
+      "repository",
+      "tag",
+      "pull_policy"
+    ],
+    "RunnerPhaseScheduling": [
+      "node_selector",
+      "tolerations",
+      "affinity"
+    ],
+    "RunnerProxyConfig": [
+      "http_proxy",
+      "https_proxy",
+      "no_proxy"
+    ],
+    "RunsConfig": [
+      "tfe_post_plan_decisions"
+    ],
+    "S3Config": [
+      "bucket",
+      "region",
+      "prefix",
+      "endpoint_url",
+      "presigned_url_expiry_seconds"
+    ],
+    "SAMLProviderConfig": [
+      "name",
+      "display_name",
+      "metadata_url",
+      "entity_id",
+      "acs_url",
+      "validate_destination",
+      "validate_in_response_to",
+      "reject_replayed_assertions",
+      "want_assertions_signed",
+      "reject_deprecated_algorithm",
+      "role_prefixes",
+      "claims_to_roles"
+    ],
+    "SMTPConfig": [
+      "host",
+      "port",
+      "username",
+      "password",
+      "from_address",
+      "use_tls"
+    ],
+    "SSOConfig": [
+      "default_provider",
+      "oidc",
+      "saml"
+    ],
+    "SchedulerConfig": [
+      "lane_consumers"
+    ],
+    "Settings": [
+      "app_name",
+      "version",
+      "debug",
+      "log_level",
+      "json_logs",
+      "external_url",
+      "public_webhook_url",
+      "token_signing_key",
+      "require_strong_secrets",
+      "database_url",
+      "database",
+      "redis_url",
+      "redis",
+      "storage",
+      "auth",
+      "audit",
+      "rbac",
+      "registry",
+      "catalog",
+      "ansible",
+      "cost_estimation",
+      "ha",
+      "vcs",
+      "notifications",
+      "outbound_requests",
+      "drift_detection",
+      "runs",
+      "slack",
+      "cors",
+      "agent_pools",
+      "rate_limit",
+      "metrics",
+      "scheduler",
+      "artifact_retention",
+      "backup",
+      "encryption",
+      "vault",
+      "runner_artifacts",
+      "ai_summary",
+      "ai_onboarding",
+      "ai_architecture",
+      "default_execution_backend",
+      "default_terraform_version",
+      "default_ee_resource_cpu",
+      "default_ee_resource_memory",
+      "default_dotnet_version",
+      "default_go_version",
+      "default_node_version",
+      "default_pulumi_version",
+      "api_prefix",
+      "terrapod_prefix"
+    ],
+    "SlackConfig": [
+      "enabled",
+      "socket_mode",
+      "command",
+      "label",
+      "bot_token",
+      "app_token",
+      "signing_secret"
+    ],
+    "StorageConfig": [
+      "backend",
+      "s3",
+      "azure",
+      "gcs",
+      "filesystem",
+      "locations"
+    ],
+    "StorageLocationConfig": [
+      "backend",
+      "s3",
+      "azure",
+      "gcs",
+      "credentials"
+    ],
+    "StorageLocationCredentials": [
+      "type"
+    ],
+    "VCSConfig": [
+      "enabled",
+      "require_connection_authorization",
+      "poll_interval_seconds",
+      "module_poll_interval_seconds",
+      "require_push_permission_for_commands",
+      "commit_statuses",
+      "github",
+      "gitlab",
+      "tmpdir",
+      "archive_cache_retention_days",
+      "tmpdir_min_free_bytes"
+    ],
+    "VaultAuthConfig": [
+      "method",
+      "mount",
+      "role",
+      "audience",
+      "token_path"
+    ],
+    "VaultConfig": [
+      "enabled",
+      "instances",
+      "timeout_seconds"
+    ],
+    "VaultInstanceConfig": [
+      "name",
+      "default",
+      "address",
+      "namespace",
+      "auth",
+      "paths",
+      "tls_skip_verify",
+      "ca_file",
+      "revoke_leases"
+    ],
+    "WarmBinaryEntry": [
+      "tool",
+      "version",
+      "platforms"
+    ],
+    "WarmPlatform": [
+      "os",
+      "arch"
+    ],
+    "WarmProviderEntry": [
+      "source",
+      "version",
+      "platforms"
+    ]
+  },
+  "configContractKeys": [
+    "[runners.yaml] affinity",
+    "[runners.yaml] apply_service_account_name",
+    "[runners.yaml] azure_workload_identity",
+    "[runners.yaml] ca_bundle_enabled",
+    "[runners.yaml] ca_bundle_source_path",
+    "[runners.yaml] configure.affinity",
+    "[runners.yaml] configure.node_selector",
+    "[runners.yaml] configure.tolerations",
+    "[runners.yaml] configure_no_progress_seconds",
+    "[runners.yaml] configure_retries",
+    "[runners.yaml] configure_retry_backoff_seconds",
+    "[runners.yaml] configure_service_account_name",
+    "[runners.yaml] configure_timeout_minutes",
+    "[runners.yaml] credentials_secret_name",
+    "[runners.yaml] debug_linger_seconds",
+    "[runners.yaml] default_execution_backend",
+    "[runners.yaml] default_pulumi_version",
+    "[runners.yaml] default_terraform_version",
+    "[runners.yaml] drift_max_duration_seconds",
+    "[runners.yaml] ee_startup_timeout_seconds",
+    "[runners.yaml] extra_env",
+    "[runners.yaml] extra_env_from",
+    "[runners.yaml] extra_volume_mounts",
+    "[runners.yaml] extra_volumes",
+    "[runners.yaml] go_sumdb",
+    "[runners.yaml] health_port",
+    "[runners.yaml] heartbeat_interval",
+    "[runners.yaml] hooks_enabled",
+    "[runners.yaml] host_aliases",
+    "[runners.yaml] image.pull_policy",
+    "[runners.yaml] image.repository",
+    "[runners.yaml] image.tag",
+    "[runners.yaml] image_pull_secrets",
+    "[runners.yaml] launch_timeout_seconds",
+    "[runners.yaml] lifecycle_destroy_retries",
+    "[runners.yaml] lifecycle_destroy_retry_backoff_seconds",
+    "[runners.yaml] listener_cert_ttl_seconds",
+    "[runners.yaml] listener_name",
+    "[runners.yaml] listener_namespace",
+    "[runners.yaml] max_concurrent",
+    "[runners.yaml] max_token_ttl_seconds",
+    "[runners.yaml] node_selector",
+    "[runners.yaml] pod_annotations",
+    "[runners.yaml] pod_security_context",
+    "[runners.yaml] poll_interval",
+    "[runners.yaml] priority_class_name",
+    "[runners.yaml] proxy.http_proxy",
+    "[runners.yaml] proxy.https_proxy",
+    "[runners.yaml] proxy.no_proxy",
+    "[runners.yaml] public_api_url",
+    "[runners.yaml] runner_namespace",
+    "[runners.yaml] server_url",
+    "[runners.yaml] service_account_name",
+    "[runners.yaml] sse_max_age",
+    "[runners.yaml] sse_read_timeout",
+    "[runners.yaml] sse_retry_interval",
+    "[runners.yaml] stale_timeout_seconds",
+    "[runners.yaml] termination_grace_period_seconds",
+    "[runners.yaml] token_ttl_seconds",
+    "[runners.yaml] tolerations",
+    "[runners.yaml] topology_spread_constraints",
+    "[runners.yaml] ttl_seconds_after_finished",
+    "agent_pools.ca_algorithm",
+    "agent_pools.default_join_token_max_uses",
+    "agent_pools.default_join_token_ttl_seconds",
+    "agent_pools.listener_cert_ttl_seconds",
+    "agent_pools.require_listener_proof_of_possession",
+    "ai_architecture.api_base",
+    "ai_architecture.auth.api_key",
+    "ai_architecture.auth.aws_external_id",
+    "ai_architecture.auth.aws_region",
+    "ai_architecture.auth.aws_role_arn",
+    "ai_architecture.auth.aws_session_name",
+    "ai_architecture.context",
+    "ai_architecture.daily_token_budget",
+    "ai_architecture.enabled",
+    "ai_architecture.followup_max_messages",
+    "ai_architecture.followup_max_output_tokens",
+    "ai_architecture.max_output_tokens",
+    "ai_architecture.model",
+    "ai_architecture.request_timeout_seconds",
+    "ai_onboarding.api_base",
+    "ai_onboarding.auth.api_key",
+    "ai_onboarding.auth.aws_external_id",
+    "ai_onboarding.auth.aws_region",
+    "ai_onboarding.auth.aws_role_arn",
+    "ai_onboarding.auth.aws_session_name",
+    "ai_onboarding.daily_token_budget",
+    "ai_onboarding.enabled",
+    "ai_onboarding.max_output_tokens",
+    "ai_onboarding.model",
+    "ai_onboarding.request_timeout_seconds",
+    "ai_summary.api_base",
+    "ai_summary.auth.api_key",
+    "ai_summary.auth.aws_external_id",
+    "ai_summary.auth.aws_region",
+    "ai_summary.auth.aws_role_arn",
+    "ai_summary.auth.aws_session_name",
+    "ai_summary.code_context_max_bytes",
+    "ai_summary.code_diff_max_bytes",
+    "ai_summary.context.fleet_context",
+    "ai_summary.context.prompt_prefix",
+    "ai_summary.context.prompt_suffix",
+    "ai_summary.daily_token_budget",
+    "ai_summary.enabled",
+    "ai_summary.followup_max_messages_per_run",
+    "ai_summary.followup_max_output_tokens",
+    "ai_summary.max_output_tokens",
+    "ai_summary.model",
+    "ai_summary.plan_json_max_bytes",
+    "ai_summary.policy.deny_criteria",
+    "ai_summary.policy.enabled",
+    "ai_summary.policy.enforcement_level",
+    "ai_summary.policy.risk_threshold",
+    "ai_summary.request_timeout_seconds",
+    "ai_summary.summary_language",
+    "ansible.availability_ttl_seconds",
+    "ansible.ee_repository",
+    "ansible.execution_environments",
+    "api_prefix",
+    "app_name",
+    "artifact_retention.batch_size",
+    "artifact_retention.binary_cache_retention_days",
+    "artifact_retention.config_versions_keep",
+    "artifact_retention.config_versions_retention_days",
+    "artifact_retention.deleted_workspace_retention_days",
+    "artifact_retention.enabled",
+    "artifact_retention.module_overrides_retention_days",
+    "artifact_retention.package_cache_retention_days",
+    "artifact_retention.poll_interval_seconds",
+    "artifact_retention.provider_cache_retention_days",
+    "artifact_retention.run_artifacts_retention_days",
+    "artifact_retention.state_versions_keep",
+    "audit.retention_days",
+    "auth.api_token_max_ttl_hours",
+    "auth.bound_token_idle_days",
+    "auth.callback_base_url",
+    "auth.legacy_callback_url",
+    "auth.local_enabled",
+    "auth.login_token_ttl_hours",
+    "auth.oidc_issuer.audiences",
+    "auth.oidc_issuer.enabled",
+    "auth.oidc_issuer.key_propagation_seconds",
+    "auth.oidc_issuer.public_url",
+    "auth.oidc_issuer.require_assigned_pool",
+    "auth.oidc_issuer.require_phase",
+    "auth.oidc_issuer.retired_key_grace_seconds",
+    "auth.oidc_issuer.signing_key_pem",
+    "auth.oidc_issuer.signing_key_pem_next",
+    "auth.oidc_issuer.subject_format",
+    "auth.oidc_issuer.token_ttl_seconds",
+    "auth.peer_token_ttl_hours",
+    "auth.require_external_sso_for_roles",
+    "auth.service_token_max_ttl_hours",
+    "auth.session_absolute_ttl_hours",
+    "auth.session_ttl_hours",
+    "auth.sso.default_provider",
+    "auth.sso.oidc[].audience",
+    "auth.sso.oidc[].claims_to_roles[].claim",
+    "auth.sso.oidc[].claims_to_roles[].roles",
+    "auth.sso.oidc[].claims_to_roles[].value",
+    "auth.sso.oidc[].client_id",
+    "auth.sso.oidc[].client_secret",
+    "auth.sso.oidc[].display_name",
+    "auth.sso.oidc[].groups_claim",
+    "auth.sso.oidc[].issuer_url",
+    "auth.sso.oidc[].name",
+    "auth.sso.oidc[].require_email_verified",
+    "auth.sso.oidc[].role_prefixes",
+    "auth.sso.oidc[].scopes",
+    "auth.sso.saml[].acs_url",
+    "auth.sso.saml[].claims_to_roles[].claim",
+    "auth.sso.saml[].claims_to_roles[].roles",
+    "auth.sso.saml[].claims_to_roles[].value",
+    "auth.sso.saml[].display_name",
+    "auth.sso.saml[].entity_id",
+    "auth.sso.saml[].metadata_url",
+    "auth.sso.saml[].name",
+    "auth.sso.saml[].reject_deprecated_algorithm",
+    "auth.sso.saml[].reject_replayed_assertions",
+    "auth.sso.saml[].role_prefixes",
+    "auth.sso.saml[].validate_destination",
+    "auth.sso.saml[].validate_in_response_to",
+    "auth.sso.saml[].want_assertions_signed",
+    "auth.token_expiry_warning_days",
+    "backup.prefix",
+    "backup.retention_days",
+    "backup.retention_keep",
+    "catalog.enabled",
+    "cors.allow_credentials",
+    "cors.allow_headers",
+    "cors.allow_methods",
+    "cors.allow_origins",
+    "cost_estimation.default_region",
+    "cost_estimation.enabled",
+    "cost_estimation.prices_max_compressed_bytes",
+    "cost_estimation.prices_max_decompressed_bytes",
+    "cost_estimation.prices_sha256",
+    "cost_estimation.prices_url",
+    "database.auth_mode",
+    "database.aws_iam_region",
+    "database.command_timeout",
+    "database.connect_timeout",
+    "database.max_overflow",
+    "database.pool_pre_ping",
+    "database.pool_recycle",
+    "database.pool_size",
+    "database.pool_timeout",
+    "database.ssl_mode",
+    "database.ssl_root_cert",
+    "database_url",
+    "debug",
+    "default_dotnet_version",
+    "default_ee_resource_cpu",
+    "default_ee_resource_memory",
+    "default_execution_backend",
+    "default_go_version",
+    "default_node_version",
+    "default_pulumi_version",
+    "default_terraform_version",
+    "drift_detection.enabled",
+    "drift_detection.min_workspace_interval_seconds",
+    "drift_detection.poll_interval_seconds",
+    "encryption.aws_kms_key_id",
+    "encryption.aws_kms_region",
+    "encryption.enabled",
+    "encryption.provider",
+    "encryption.vault_address",
+    "encryption.vault_key_name",
+    "encryption.vault_mount",
+    "encryption.vault_namespace",
+    "external_url",
+    "ha.blobs.classes",
+    "ha.blobs.concurrency",
+    "ha.blobs.interval_seconds",
+    "ha.blobs.max_bytes_per_cycle",
+    "ha.blobs.max_bytes_per_second",
+    "ha.blobs.mode",
+    "ha.component_status.enabled",
+    "ha.component_status.instance",
+    "ha.component_status.interval_seconds",
+    "ha.component_status.namespace",
+    "ha.component_status.read_nodes",
+    "ha.node_name",
+    "ha.peer.client_id",
+    "ha.peer.client_secret",
+    "ha.peer.inbound.client_id",
+    "ha.peer.inbound.client_secret",
+    "ha.peer.inbound.name",
+    "ha.peer.url",
+    "ha.probe_interval_seconds",
+    "ha.probe_threshold",
+    "ha.probe_url.external",
+    "ha.probe_url.internal",
+    "ha.replication.batch_size",
+    "ha.replication.enabled",
+    "ha.replication.interval_seconds",
+    "ha.replication.retention_days",
+    "ha.role",
+    "json_logs",
+    "log_level",
+    "metrics.enabled",
+    "notifications.delivery_timeout_seconds",
+    "notifications.enabled",
+    "notifications.max_delivery_responses",
+    "notifications.smtp.from_address",
+    "notifications.smtp.host",
+    "notifications.smtp.password",
+    "notifications.smtp.port",
+    "notifications.smtp.use_tls",
+    "notifications.smtp.username",
+    "outbound_requests.allowed_cidrs",
+    "outbound_requests.allowed_hosts",
+    "outbound_requests.block_private_addresses",
+    "public_webhook_url",
+    "rate_limit.auth_requests_per_minute",
+    "rate_limit.authenticated_requests_per_minute",
+    "rate_limit.distinct_credentials_per_minute",
+    "rate_limit.enabled",
+    "rate_limit.requests_per_minute",
+    "rate_limit.runner_requests_per_minute",
+    "rate_limit.trusted_proxy_cidrs",
+    "rbac.owner_grants_admin",
+    "redis.auth_mode",
+    "redis.aws_cache_name",
+    "redis.aws_iam_region",
+    "redis.username",
+    "redis_url",
+    "registry.binary_cache.allow_prerelease",
+    "registry.binary_cache.dotnet_mirror_url",
+    "registry.binary_cache.dotnet_version_index_url",
+    "registry.binary_cache.go_mirror_url",
+    "registry.binary_cache.go_version_index_url",
+    "registry.binary_cache.node_mirror_url",
+    "registry.binary_cache.node_version_index_url",
+    "registry.binary_cache.pulumi_mirror_url",
+    "registry.binary_cache.pulumi_version_index_url",
+    "registry.binary_cache.signing_keys",
+    "registry.binary_cache.terraform_mirror_url",
+    "registry.binary_cache.terraform_version_index_url",
+    "registry.binary_cache.terragrunt_mirror_url",
+    "registry.binary_cache.terragrunt_version_index_url",
+    "registry.binary_cache.tofu_mirror_url",
+    "registry.binary_cache.tofu_version_index_url",
+    "registry.binary_cache.verify",
+    "registry.cache_only",
+    "registry.content_allowlist.ecosystems",
+    "registry.content_allowlist.mode",
+    "registry.content_allowlist.packages",
+    "registry.module_autodiscovery.enumeration_quota_floor_percent",
+    "registry.module_autodiscovery.max_repositories",
+    "registry.module_autodiscovery.time_budget_seconds",
+    "registry.module_autodiscovery.tree_listings_per_cycle",
+    "registry.module_autodiscovery.tree_quota_floor_percent",
+    "registry.module_interface.enabled",
+    "registry.oci.gc.enabled",
+    "registry.oci.gc.grace_hours",
+    "registry.oci.mirror_tag_ttl_hours",
+    "registry.oci.upload_session_timeout_hours",
+    "registry.oci.upstreams[].api_url",
+    "registry.oci.upstreams[].host",
+    "registry.oci.upstreams[].require_attestation",
+    "registry.oci.upstreams[].signer_identity",
+    "registry.oci.upstreams[].signer_issuer",
+    "registry.oci.upstreams[].username",
+    "registry.package_cache.galaxy.mirrors",
+    "registry.package_cache.galaxy.upstream",
+    "registry.package_cache.go.mirrors",
+    "registry.package_cache.go.sumdb_upstream",
+    "registry.package_cache.go.upstream",
+    "registry.package_cache.npm.mirrors",
+    "registry.package_cache.npm.upstream",
+    "registry.package_cache.nuget.mirrors",
+    "registry.package_cache.nuget.registration_upstream",
+    "registry.package_cache.nuget.upstream",
+    "registry.package_cache.pulumi.first_party_url",
+    "registry.package_cache.pulumi.mirrors",
+    "registry.package_cache.pulumi.upstream",
+    "registry.package_cache.pypi.mirrors",
+    "registry.package_cache.pypi.upstream",
+    "registry.platform_tools.checkov_checksum_api_url",
+    "registry.platform_tools.checkov_mirror_url",
+    "registry.platform_tools.checkov_version",
+    "registry.platform_tools.opa_mirror_url",
+    "registry.platform_tools.opa_version",
+    "registry.platform_tools.syft_mirror_url",
+    "registry.platform_tools.syft_version",
+    "registry.platform_tools.trivy_mirror_url",
+    "registry.platform_tools.trivy_version",
+    "registry.platform_tools.verify",
+    "registry.provider_cache.allow_unsigned",
+    "registry.provider_cache.platforms",
+    "registry.provider_cache.upstream_registries",
+    "registry.provider_cache.verify",
+    "registry.provider_cache.warm_on_first_request",
+    "registry.signing_key",
+    "require_strong_secrets",
+    "runner_artifacts.plan_artifacts_max_bytes",
+    "runs.tfe_post_plan_decisions",
+    "scheduler.lane_consumers",
+    "slack.app_token",
+    "slack.bot_token",
+    "slack.command",
+    "slack.enabled",
+    "slack.label",
+    "slack.signing_secret",
+    "slack.socket_mode",
+    "storage.azure.account_name",
+    "storage.azure.container_name",
+    "storage.azure.prefix",
+    "storage.azure.presigned_url_expiry_seconds",
+    "storage.backend",
+    "storage.filesystem.base_url",
+    "storage.filesystem.hmac_secret",
+    "storage.filesystem.presigned_url_expiry_seconds",
+    "storage.filesystem.root_dir",
+    "storage.gcs.bucket",
+    "storage.gcs.prefix",
+    "storage.gcs.presigned_url_expiry_seconds",
+    "storage.gcs.project_id",
+    "storage.gcs.service_account_email",
+    "storage.locations",
+    "storage.locations.<name>.azure.account_name",
+    "storage.locations.<name>.azure.container_name",
+    "storage.locations.<name>.azure.prefix",
+    "storage.locations.<name>.azure.presigned_url_expiry_seconds",
+    "storage.locations.<name>.backend",
+    "storage.locations.<name>.credentials.type",
+    "storage.locations.<name>.gcs.bucket",
+    "storage.locations.<name>.gcs.prefix",
+    "storage.locations.<name>.gcs.presigned_url_expiry_seconds",
+    "storage.locations.<name>.gcs.project_id",
+    "storage.locations.<name>.gcs.service_account_email",
+    "storage.locations.<name>.s3.bucket",
+    "storage.locations.<name>.s3.endpoint_url",
+    "storage.locations.<name>.s3.prefix",
+    "storage.locations.<name>.s3.presigned_url_expiry_seconds",
+    "storage.locations.<name>.s3.region",
+    "storage.s3.bucket",
+    "storage.s3.endpoint_url",
+    "storage.s3.prefix",
+    "storage.s3.presigned_url_expiry_seconds",
+    "storage.s3.region",
+    "terrapod_prefix",
+    "token_signing_key",
+    "vault.enabled",
+    "vault.instances[].address",
+    "vault.instances[].auth.audience",
+    "vault.instances[].auth.method",
+    "vault.instances[].auth.mount",
+    "vault.instances[].auth.role",
+    "vault.instances[].auth.token_path",
+    "vault.instances[].ca_file",
+    "vault.instances[].default",
+    "vault.instances[].name",
+    "vault.instances[].namespace",
+    "vault.instances[].paths",
+    "vault.instances[].revoke_leases",
+    "vault.instances[].tls_skip_verify",
+    "vault.timeout_seconds",
+    "vcs.archive_cache_retention_days",
+    "vcs.commit_statuses.apply_name",
+    "vcs.commit_statuses.enabled",
+    "vcs.commit_statuses.per_workspace",
+    "vcs.commit_statuses.plan_name",
+    "vcs.commit_statuses.policy_name",
+    "vcs.enabled",
+    "vcs.github.webhook_secret",
+    "vcs.gitlab.allow_token_delivery_to_runners",
+    "vcs.gitlab.webhook_secret",
+    "vcs.module_poll_interval_seconds",
+    "vcs.poll_interval_seconds",
+    "vcs.require_connection_authorization",
+    "vcs.require_push_permission_for_commands",
+    "vcs.tmpdir",
+    "vcs.tmpdir_min_free_bytes",
+    "version"
+  ],
+  "identityDisposition": {
+    "GCP": "excluded",
+    "OIDC issuer, JWKS, token signing, CA and encryption keys": "Record issuer URL, key IDs, listener trust and KEK versions. Keep private material under operator custody.",
+    "Pulumi and Terragrunt": "deferred",
+    "VCS, agent and provider credentials": "Record installation, pool and provider identities and references to rotated credentials.",
+    "organization and discovery": "Keep default and inventory the deployment hostname, API aliases and Terraform discovery paths.",
+    "registry coordinates": "Keep hostname, namespace, name, version, provider platform, OCI digest and OCI tag relationships.",
+    "runs, pools and listeners": "Inventory names and resource identifiers. Preserve references in the backup and re-enroll listeners where required.",
+    "storage location labels": "Keep the workspace location name and map it to separately verified object prefixes.",
+    "users, roles and API tokens": "Inventory subject identifiers, roles and token scope. Credential compatibility requires separate verification.",
+    "workspaces, configuration and state versions": "Retain workspace names and ws-, cv- and sv- identifiers, lineage and serial."
+  },
+  "objectKeyBuilders": {
+    "apply_log_key": {
+      "description": [
+        "Key for a run's apply log output."
+      ],
+      "returnExpressions": [
+        "f'logs/{workspace_id}/applies/{run_id}.log'"
+      ]
+    },
+    "binary_cache_key": {
+      "description": [
+        "Key for a cached terraform/tofu CLI binary."
+      ],
+      "returnExpressions": [
+        "f'cache/binaries/{tool}/{version}/{os_}_{arch}'"
+      ]
+    },
+    "binary_cache_sums_key": {
+      "description": [
+        "Key for the cached publisher SHA256SUMS manifest (per tool+version)."
+      ],
+      "returnExpressions": [
+        "f'cache/binaries/{tool}/{version}/SHA256SUMS'"
+      ]
+    },
+    "binary_cache_sums_sig_key": {
+      "description": [
+        "Key for the cached detached GPG signature over the SHA256SUMS manifest."
+      ],
+      "returnExpressions": [
+        "f'cache/binaries/{tool}/{version}/SHA256SUMS.sig'"
+      ]
+    },
+    "collection_tarball_key": {
+      "description": [
+        "Where a published Ansible collection's artifact lives (#1482)."
+      ],
+      "returnExpressions": [
+        "f'registry/collections/{namespace}/{name}/{version}.tar.gz'"
+      ]
+    },
+    "config_version_key": {
+      "description": [
+        "Key for a configuration version archive."
+      ],
+      "returnExpressions": [
+        "f'config/{workspace_id}/{config_version_id}.tar.gz'"
+      ]
+    },
+    "configure_log_key": {
+      "description": [
+        "Key for a run's configure (Ansible) log output (#1988)."
+      ],
+      "returnExpressions": [
+        "f'logs/{workspace_id}/configures/{run_id}.log'"
+      ]
+    },
+    "cost_estimate_key": {
+      "description": [
+        "Key for a run's cost estimate (`cost_estimate.json`, #871)."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.cost-estimate.json'"
+      ]
+    },
+    "cost_pricesheet_db_key": {
+      "description": [
+        "Key for the cached pricesheet **SQLite index** (#1034)."
+      ],
+      "returnExpressions": [
+        "'cache/cost/prices.sqlite'"
+      ]
+    },
+    "deleted_workspace_marker_key": {
+      "description": [
+        "Key for a deleted workspace's marker."
+      ],
+      "returnExpressions": [
+        "f'{DELETED_MARKER_PREFIX}{workspace_id}.json'"
+      ]
+    },
+    "host_events_host_key": {
+      "description": [
+        "Key for ONE host's slice of the event stream (#1928)."
+      ],
+      "returnExpressions": [
+        "f\"runs/{workspace_id}/{run_id}.host-events.{quote(host, safe='')}.jsonl\""
+      ]
+    },
+    "host_events_key": {
+      "description": [
+        "Key for a configure's per-host, per-task event stream (#1928)."
+      ],
+      "returnExpressions": [
+        "f'runs/{workspace_id}/{run_id}.host-events.jsonl'"
+      ]
+    },
+    "host_events_large_key": {
+      "description": [
+        "Key for the oversized payloads `host_events_key` references by id."
+      ],
+      "returnExpressions": [
+        "f'runs/{workspace_id}/{run_id}.host-events-large.jsonl'"
+      ]
+    },
+    "inventory_baseline_key": {
+      "description": [
+        "The resolved inventory the workspace's last SUCCESSFUL configure targeted."
+      ],
+      "returnExpressions": [
+        "f'inventory/{workspace_id}/baseline.json'"
+      ]
+    },
+    "lock_file_key": {
+      "description": [
+        "Key for the `.terraform.lock.hcl` produced by the plan-phase init."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.terraform.lock.hcl'"
+      ]
+    },
+    "module_override_key": {
+      "description": [
+        "Key for a module override tarball (keyed by commit SHA for reuse across runs)."
+      ],
+      "returnExpressions": [
+        "f'module_overrides/{commit_sha}/{namespace}/{name}/{provider}.tar.gz'"
+      ]
+    },
+    "module_tarball_key": {
+      "description": [
+        "Key for a module version tarball."
+      ],
+      "returnExpressions": [
+        "f'registry/modules/{namespace}/{name}/{provider}/{version}.tar.gz'"
+      ]
+    },
+    "oci_blob_key": {
+      "description": [
+        "Key for a content-addressed blob."
+      ],
+      "returnExpressions": [
+        "f'oci/blobs/{digest_segment}'"
+      ]
+    },
+    "oci_manifest_key": {
+      "description": [
+        "Key for a content-addressed manifest."
+      ],
+      "returnExpressions": [
+        "f'oci/manifests/{digest_segment}'"
+      ]
+    },
+    "oci_upload_chunk_key": {
+      "description": [
+        "Key for one chunk of an in-progress upload."
+      ],
+      "returnExpressions": [
+        "f'oci/uploads/{session_id}/{sequence:08d}'"
+      ]
+    },
+    "oci_upload_prefix": {
+      "description": [
+        "Prefix holding one upload session's chunks, for cleanup."
+      ],
+      "returnExpressions": [
+        "f'oci/uploads/{session_id}/'"
+      ]
+    },
+    "package_cache_key": {
+      "description": [
+        "Key for a cached artifact from a language package registry (#1417)."
+      ],
+      "returnExpressions": [
+        "f'cache/packages/{ecosystem}/{name}/{filename}'"
+      ]
+    },
+    "plan_artifacts_key": {
+      "description": [
+        "Key for the plan-phase workspace diff tarball."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.plan-artifacts.tar'"
+      ]
+    },
+    "plan_json_output_key": {
+      "description": [
+        "Key for a run's structured JSON plan output (`tofu show -json tfplan`)."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.json-output'"
+      ]
+    },
+    "plan_log_key": {
+      "description": [
+        "Key for a run's plan log output."
+      ],
+      "returnExpressions": [
+        "f'logs/{workspace_id}/plans/{run_id}.log'"
+      ]
+    },
+    "plan_output_key": {
+      "description": [
+        "Key for a run's binary plan output (tfplan file)."
+      ],
+      "returnExpressions": [
+        "f'plans/{workspace_id}/{run_id}.tfplan'"
+      ]
+    },
+    "platform_provider_binary_key": {
+      "description": [
+        "Key for a cached Terrapod platform provider binary."
+      ],
+      "returnExpressions": [
+        "f'cache/provider/terrapod/{version}/terraform-provider-terrapod_{version}_{os_}_{arch}.zip'"
+      ]
+    },
+    "platform_provider_shasums_key": {
+      "description": [
+        "Key for a cached Terrapod platform provider SHA256SUMS."
+      ],
+      "returnExpressions": [
+        "f'cache/provider/terrapod/{version}/terraform-provider-terrapod_{version}_SHA256SUMS'"
+      ]
+    },
+    "platform_provider_shasums_sig_key": {
+      "description": [
+        "Key for a cached Terrapod platform provider SHA256SUMS.sig."
+      ],
+      "returnExpressions": [
+        "f'cache/provider/terrapod/{version}/terraform-provider-terrapod_{version}_SHA256SUMS.sig'"
+      ]
+    },
+    "policy_set_key": {
+      "description": [
+        "Key for a policy set bundle."
+      ],
+      "returnExpressions": [
+        "f'policies/{policy_set_id}/{version_id}.tar.gz'"
+      ]
+    },
+    "prefix_may_hold_workspace_keys": {
+      "description": [
+        "Whether a listing of `prefix` can match a workspace-scoped key."
+      ],
+      "returnExpressions": [
+        "any((prefix.startswith(p) or p.startswith(prefix) for p in WORKSPACE_KEY_PREFIXES))",
+        "False"
+      ]
+    },
+    "provider_binary_key": {
+      "description": [
+        "Key for a provider binary zip."
+      ],
+      "returnExpressions": [
+        "f'registry/providers/{namespace}/{name}/{version}/{name}_{version}_{os_}_{arch}.zip'"
+      ]
+    },
+    "provider_cache_key": {
+      "description": [
+        "Key for a cached upstream provider binary."
+      ],
+      "returnExpressions": [
+        "f'cache/providers/{hostname}/{namespace}/{type_}/{version}/{filename}'"
+      ]
+    },
+    "provider_shasums_key": {
+      "description": [
+        "Key for a provider version's SHA256SUMS file."
+      ],
+      "returnExpressions": [
+        "f'registry/providers/{namespace}/{name}/{version}/SHA256SUMS'"
+      ]
+    },
+    "provider_shasums_sig_key": {
+      "description": [
+        "Key for a provider version's SHA256SUMS.sig file."
+      ],
+      "returnExpressions": [
+        "f'registry/providers/{namespace}/{name}/{version}/SHA256SUMS.sig'"
+      ]
+    },
+    "pulumi_checkpoint_key": {
+      "description": [
+        "Key for a local Pulumi update's latest checkpoint, until it is promoted (#1564)."
+      ],
+      "returnExpressions": [
+        "f'{PULUMI_CHECKPOINT_PREFIX}{workspace_id}/{update_id}.json'"
+      ]
+    },
+    "resolved_inventory_key": {
+      "description": [
+        "Key for the inventory a configure run targets (#2021)."
+      ],
+      "returnExpressions": [
+        "f'runs/{workspace_id}/{run_id}.inventory.json'"
+      ]
+    },
+    "shared_prefix": {
+      "description": [
+        "`prefix` normalised to exactly one trailing slash and no leading `./` or `/`."
+      ],
+      "returnExpressions": [
+        "bare"
+      ]
+    },
+    "state_backup_key": {
+      "description": [
+        "Key for a backup of a workspace state version."
+      ],
+      "returnExpressions": [
+        "f'state/{workspace_id}/{version_id}.backup.tfstate'"
+      ]
+    },
+    "state_index_key": {
+      "description": [
+        "Key for the human-readable state index (break-glass DR recovery)."
+      ],
+      "returnExpressions": [
+        "'state/index.yaml'"
+      ]
+    },
+    "state_key": {
+      "description": [
+        "Key for a workspace state version."
+      ],
+      "returnExpressions": [
+        "f'state/{workspace_id}/{version_id}.tfstate'"
+      ]
+    },
+    "uploaded_binary_key": {
+      "description": [
+        "Where an operator-uploaded engine binary lives."
+      ],
+      "returnExpressions": [
+        "f'{UPLOADS_PREFIX}binaries/{tool}/{version}/{os_}_{arch}'"
+      ]
+    },
+    "uploaded_package_key": {
+      "description": [
+        "Where an operator-uploaded language package lives."
+      ],
+      "returnExpressions": [
+        "f'{UPLOADS_PREFIX}packages/{ecosystem}/{name}/{filename}'"
+      ]
+    },
+    "uploaded_provider_key": {
+      "description": [
+        "Where an operator-uploaded provider archive lives."
+      ],
+      "returnExpressions": [
+        "f'{UPLOADS_PREFIX}providers/{hostname}/{namespace}/{type_}/{version}/{filename}'"
+      ]
+    },
+    "vcs_archive_key": {
+      "description": [
+        "Key for a cached VCS archive tarball."
+      ],
+      "returnExpressions": [
+        "f'vcs_archives/{connection_id}/{owner}/{repo}/{sha}-{paths_hash}.tar.gz'"
+      ]
+    },
+    "workspace_id_of_key": {
+      "description": [
+        "The workspace a key belongs to, or None for a shared key (incl. `state/index.yaml`"
+      ],
+      "returnExpressions": [
+        "workspace_id if sep and workspace_id else None",
+        "None",
+        "None"
+      ]
+    }
+  },
+  "objectKeyPrefixes": {
+    "AGE_SWEPT_PREFIXES": "{'vcs_archives/': 'vcs.archive_cache_retention_days'}",
+    "DELETED_MARKER_PREFIX": "'state/deleted/'",
+    "PULUMI_CHECKPOINT_PREFIX": "'state/pulumi-checkpoints/'",
+    "UPLOADS_PREFIX": "'uploads/'",
+    "WORKSPACE_KEY_PREFIXES": "('state/', 'plans/', 'logs/', 'config/', 'runs/', 'inventory/', PULUMI_CHECKPOINT_PREFIX)"
+  },
+  "sourceCommit": "9f90abaad84d50556ee3bcd705eb9569439b5f35",
+  "tables": {
+    "agent_pool_tokens": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "pool_id",
+        "token_hash",
+        "description",
+        "expires_at",
+        "max_uses",
+        "use_count",
+        "is_revoked",
+        "created_at",
+        "created_by",
+        "pool"
+      ]
+    },
+    "agent_pools": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "name",
+        "description",
+        "labels",
+        "owner_email",
+        "created_at",
+        "updated_at",
+        "tokens"
+      ]
+    },
+    "ai_policy_evaluations": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "enforcement_level",
+        "risk_threshold",
+        "outcome",
+        "verdict",
+        "risk_level",
+        "error",
+        "overridden_by",
+        "overridden_at",
+        "created_at"
+      ]
+    },
+    "api_tokens": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "token_hash",
+        "description",
+        "kind",
+        "bound_to",
+        "created_by",
+        "identity_provider",
+        "identity_subject",
+        "pinned_roles",
+        "token_type",
+        "last_used_at",
+        "created_at",
+        "rotated_at",
+        "lifespan_hours"
+      ]
+    },
+    "architecture_critique_messages": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "critique_id",
+        "role",
+        "content",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "error_message",
+        "created_at"
+      ]
+    },
+    "architecture_critiques": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "state_version_id",
+        "state_serial",
+        "status",
+        "architecture",
+        "risk_level",
+        "findings",
+        "deferred",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "error_message",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "artifact_ledger": {
+      "disposition": "deferred",
+      "fields": [
+        "digest",
+        "kind",
+        "coordinates",
+        "attestation",
+        "attestor",
+        "admitted_at",
+        "admission",
+        "sbom",
+        "matches",
+        "verdict_provenance",
+        "updated_at"
+      ]
+    },
+    "audit_logs": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "timestamp",
+        "actor_email",
+        "actor_ip",
+        "action",
+        "resource_type",
+        "resource_id",
+        "status_code",
+        "request_id",
+        "duration_ms",
+        "detail",
+        "actor_type",
+        "origin",
+        "actor_login",
+        "actor_id",
+        "created_at"
+      ]
+    },
+    "autodiscovery_rules": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "vcs_connection_id",
+        "vcs_connection",
+        "repo_url",
+        "branch",
+        "engine",
+        "pulumi_bind_plan",
+        "pattern",
+        "ignore_patterns",
+        "name",
+        "name_template",
+        "enabled",
+        "execution_mode",
+        "agent_pool_id",
+        "execution_backend",
+        "engine_version",
+        "ansible_version",
+        "ansible_execution_environment",
+        "ansible_collections",
+        "plan_apply_enabled",
+        "configure_enabled",
+        "default_run_kind",
+        "auto_configure_enabled",
+        "configure_all_hosts",
+        "configure_after_apply",
+        "ssh_host_key_policy",
+        "dynamic_inventory_enabled",
+        "inventory_scripts_enabled",
+        "config_directory",
+        "inventory_paths",
+        "default_playbook",
+        "default_limit",
+        "playbooks",
+        "hard_limit",
+        "resource_cpu",
+        "resource_memory",
+        "ee_resource_cpu",
+        "ee_resource_memory",
+        "parallelism",
+        "configure_parallelism",
+        "storage_location",
+        "oidc_audiences",
+        "auto_apply_mode",
+        "labels",
+        "owner_email",
+        "var_files",
+        "run_task_templates",
+        "notification_templates",
+        "execution_hook_templates",
+        "security_scan_enforcement",
+        "security_scan_engine",
+        "security_scan_severity_threshold",
+        "security_scan_skip_rules",
+        "ai_summary_mode",
+        "ai_summary_context",
+        "ai_policy_mode",
+        "terragrunt_enabled",
+        "terragrunt_version",
+        "vcs_workflow",
+        "auto_merge",
+        "auto_merge_strategy",
+        "drift_detection_enabled",
+        "drift_detection_interval_seconds",
+        "drift_ignore_rules",
+        "scheduled_configure_enabled",
+        "scheduled_configure_cron",
+        "scheduled_configure_timezone",
+        "plan_expiry_seconds",
+        "slack_channel",
+        "debug_mode",
+        "allow_fork_pr_plans",
+        "on_directory_delete",
+        "first_scan_at",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "cached_binaries": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "tool",
+        "version",
+        "os",
+        "arch",
+        "shasum",
+        "download_url",
+        "storage_key",
+        "cached_at",
+        "last_accessed_at",
+        "attestation",
+        "uploaded_by",
+        "upload_reference",
+        "replaced_digest",
+        "replaced_at"
+      ]
+    },
+    "cached_package_files": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "ecosystem",
+        "name",
+        "attestation",
+        "version",
+        "filename",
+        "storage_key",
+        "size",
+        "digest",
+        "cached_at",
+        "last_accessed_at",
+        "uploaded_by",
+        "upload_reference",
+        "replaced_digest",
+        "replaced_at"
+      ]
+    },
+    "cached_provider_packages": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "hostname",
+        "namespace",
+        "type",
+        "version",
+        "os",
+        "arch",
+        "filename",
+        "shasum",
+        "h1_hash",
+        "storage_key",
+        "cached_at",
+        "last_accessed_at",
+        "attestation",
+        "uploaded_by",
+        "upload_reference",
+        "replaced_digest",
+        "replaced_at"
+      ]
+    },
+    "catalog_items": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "module_id",
+        "default_version_pin",
+        "name",
+        "display_name",
+        "description",
+        "enabled",
+        "self_contained",
+        "execution_backend_constraints",
+        "provider_template_ids",
+        "allowed_agent_pool_ids",
+        "variable_options",
+        "labels",
+        "owner_email",
+        "configure_enabled",
+        "ansible_directory",
+        "default_playbook",
+        "default_limit",
+        "hard_limit",
+        "created_at",
+        "updated_at",
+        "module"
+      ]
+    },
+    "certificate_authority": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "ca_cert",
+        "ca_key_pem",
+        "created_at"
+      ]
+    },
+    "configuration_versions": {
+      "disposition": "deferred except mapped workspace/state/configuration fields",
+      "fields": [
+        "id",
+        "workspace_id",
+        "source",
+        "archive_provenance",
+        "archive_module_id",
+        "status",
+        "auto_queue_runs",
+        "speculative",
+        "created_at"
+      ]
+    },
+    "cost_summaries": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "status",
+        "estimated_resources",
+        "narrative",
+        "advisories",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "error_message",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "cost_summary_messages": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "cost_summary_id",
+        "role",
+        "content",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "error_message",
+        "created_at"
+      ]
+    },
+    "crypto_keys": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "version",
+        "wrapped_dek",
+        "provider",
+        "canary",
+        "active",
+        "created_at"
+      ]
+    },
+    "execution_hook_workspaces": {
+      "disposition": "deferred",
+      "fields": [
+        "hook_id",
+        "workspace_id",
+        "workspace"
+      ]
+    },
+    "execution_hooks": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "name",
+        "description",
+        "hook_point",
+        "script",
+        "enabled",
+        "priority",
+        "created_at",
+        "updated_at",
+        "workspace_assignments"
+      ]
+    },
+    "gpg_keys": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "key_id",
+        "ascii_armor",
+        "source",
+        "source_url",
+        "private_key",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "inventory_global_vars": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "key",
+        "value",
+        "structured",
+        "sensitive",
+        "created_at",
+        "updated_at",
+        "workspace"
+      ]
+    },
+    "inventory_group_children": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "parent_group_id",
+        "child_group_id",
+        "created_at"
+      ]
+    },
+    "inventory_group_vars": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "group_id",
+        "key",
+        "value",
+        "structured",
+        "sensitive",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "inventory_groups": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "name",
+        "created_at",
+        "updated_at",
+        "workspace"
+      ]
+    },
+    "inventory_host_groups": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "host_id",
+        "group_id",
+        "created_at"
+      ]
+    },
+    "inventory_host_keys": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "host_id",
+        "key_type",
+        "public_key",
+        "marker",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "inventory_host_vars": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "host_id",
+        "key",
+        "value",
+        "structured",
+        "sensitive",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "inventory_hosts": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "name",
+        "created_at",
+        "updated_at",
+        "workspace"
+      ]
+    },
+    "module_autodiscovery_repositories": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "rule_id",
+        "rule",
+        "repo_path",
+        "repo_url",
+        "vcs_repo_id",
+        "default_branch",
+        "origin",
+        "status",
+        "change_marker",
+        "last_scanned_sha",
+        "seen_subdirectories",
+        "candidates",
+        "last_skips",
+        "previous_paths",
+        "repo_created_at",
+        "first_seen_at",
+        "last_checked_at",
+        "next_check_at",
+        "failure_count",
+        "last_error",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "module_autodiscovery_rules": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "vcs_connection_id",
+        "vcs_connection",
+        "repo_url",
+        "branch",
+        "pattern",
+        "ignore_patterns",
+        "name",
+        "enabled",
+        "name_template",
+        "provider",
+        "vcs_tag_pattern",
+        "labels",
+        "owner_email",
+        "first_scan_at",
+        "last_scanned_sha",
+        "seen_subdirectories",
+        "target_kind",
+        "target_id",
+        "last_enumerated_at",
+        "last_error",
+        "repositories",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "module_workspace_links": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "module_id",
+        "workspace_id",
+        "created_at",
+        "created_by",
+        "module",
+        "workspace"
+      ]
+    },
+    "notification_configurations": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "name",
+        "destination_type",
+        "url",
+        "token",
+        "enabled",
+        "triggers",
+        "email_addresses",
+        "delivery_responses",
+        "created_at",
+        "updated_at",
+        "workspace"
+      ]
+    },
+    "oci_blobs": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "digest",
+        "size",
+        "storage_key",
+        "created_at",
+        "last_accessed_at"
+      ]
+    },
+    "oci_manifests": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "repository_id",
+        "digest",
+        "media_type",
+        "size",
+        "storage_key",
+        "created_at",
+        "last_accessed_at",
+        "subject_digest",
+        "artifact_type",
+        "annotations"
+      ]
+    },
+    "oci_repositories": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "name",
+        "upstream",
+        "labels",
+        "owner_email",
+        "created_at"
+      ]
+    },
+    "oci_repository_blobs": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "repository_id",
+        "blob_id",
+        "created_at"
+      ]
+    },
+    "oci_tags": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "repository_id",
+        "name",
+        "manifest_id",
+        "updated_at",
+        "revalidated_at"
+      ]
+    },
+    "oci_upload_sessions": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "repository_name",
+        "offset",
+        "chunk_count",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "oidc_signing_keys": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "kid",
+        "private_key_pem",
+        "created_at",
+        "activates_at",
+        "retired_at"
+      ]
+    },
+    "onboarding_sessions": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "status",
+        "provider",
+        "engine",
+        "engine_version",
+        "provider_version",
+        "selected_types",
+        "query_results",
+        "generated_config",
+        "import_blocks",
+        "polished_config",
+        "polished_import_blocks",
+        "discovery_run_id",
+        "result_run_id",
+        "ai_assisted",
+        "error",
+        "created_by",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "orphaned_objects": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "storage_key",
+        "reason",
+        "recorded_at"
+      ]
+    },
+    "plan_summaries": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "kind",
+        "status",
+        "description",
+        "risk_level",
+        "risk_factors",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "error_message",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "plan_summary_messages": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "plan_summary_id",
+        "role",
+        "content",
+        "model",
+        "input_tokens",
+        "output_tokens",
+        "error_message",
+        "created_at"
+      ]
+    },
+    "platform_role_assignments": {
+      "disposition": "deferred",
+      "fields": [
+        "provider_name",
+        "email",
+        "role_name",
+        "subject",
+        "created_at"
+      ]
+    },
+    "policies": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "policy_set_id",
+        "name",
+        "description",
+        "rego",
+        "created_at",
+        "updated_at",
+        "policy_set"
+      ]
+    },
+    "policy_evaluations": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "policy_set_id",
+        "policy_set_name",
+        "enforcement_level",
+        "outcome",
+        "result",
+        "overridden_by",
+        "overridden_at",
+        "created_at"
+      ]
+    },
+    "policy_sets": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "name",
+        "description",
+        "enforcement_level",
+        "enabled",
+        "global_scope",
+        "allow_labels",
+        "allow_names",
+        "deny_labels",
+        "deny_names",
+        "source",
+        "vcs_connection_id",
+        "vcs_connection",
+        "vcs_repo_url",
+        "vcs_branch",
+        "policy_path",
+        "shared_evaluation",
+        "support_files",
+        "vcs_last_commit_sha",
+        "vcs_last_synced_at",
+        "vcs_last_error",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "policies"
+      ]
+    },
+    "pr_sessions": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "vcs_connection_id",
+        "vcs_connection",
+        "repo",
+        "pr_number",
+        "head_sha",
+        "status_comment_id",
+        "last_processed_comment_id",
+        "last_processed_review_id",
+        "state",
+        "merge_commit_sha",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "provider_templates": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "name",
+        "provider_type",
+        "body",
+        "parameters",
+        "labels",
+        "owner_email",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "registry_collection_versions": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "collection_id",
+        "version",
+        "artifact_sha256",
+        "size",
+        "manifest",
+        "signature",
+        "signing_key_id",
+        "created_at",
+        "updated_at",
+        "collection"
+      ]
+    },
+    "registry_collections": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "namespace",
+        "name",
+        "labels",
+        "owner_email",
+        "created_at",
+        "updated_at",
+        "versions"
+      ]
+    },
+    "registry_module_versions": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "module_id",
+        "version",
+        "upload_status",
+        "vcs_commit_sha",
+        "vcs_tag",
+        "inputs",
+        "outputs",
+        "interface_error",
+        "created_at",
+        "updated_at",
+        "module"
+      ]
+    },
+    "registry_modules": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "namespace",
+        "name",
+        "provider",
+        "status",
+        "labels",
+        "owner_email",
+        "source",
+        "vcs_connection_id",
+        "vcs_repo_url",
+        "subdirectory",
+        "module_autodiscovery_rule_id",
+        "vcs_branch",
+        "vcs_tag_pattern",
+        "vcs_last_tag",
+        "vcs_last_pr_shas",
+        "created_at",
+        "updated_at",
+        "versions",
+        "workspace_links"
+      ]
+    },
+    "registry_provider_platforms": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "version_id",
+        "os",
+        "arch",
+        "shasum",
+        "filename",
+        "upload_status",
+        "h1_hash",
+        "created_at",
+        "version"
+      ]
+    },
+    "registry_provider_versions": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "provider_id",
+        "version",
+        "gpg_key_id",
+        "protocols",
+        "shasums_uploaded",
+        "shasums_sig_uploaded",
+        "created_at",
+        "updated_at",
+        "provider",
+        "platforms",
+        "gpg_key"
+      ]
+    },
+    "registry_providers": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "namespace",
+        "name",
+        "labels",
+        "owner_email",
+        "created_at",
+        "updated_at",
+        "versions"
+      ]
+    },
+    "replication_cursors": {
+      "disposition": "deferred",
+      "fields": [
+        "entity_class",
+        "position",
+        "backfilling",
+        "peer_latest_position",
+        "oldest_unapplied_at",
+        "updated_at"
+      ]
+    },
+    "replication_events": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "entity_class",
+        "entity_id",
+        "op",
+        "occurred_at",
+        "origin_node"
+      ]
+    },
+    "role_assignments": {
+      "disposition": "deferred",
+      "fields": [
+        "provider_name",
+        "email",
+        "role_name",
+        "subject",
+        "created_at"
+      ]
+    },
+    "roles": {
+      "disposition": "deferred",
+      "fields": [
+        "name",
+        "description",
+        "allow_labels",
+        "allow_names",
+        "deny_labels",
+        "deny_names",
+        "allow_all",
+        "capabilities",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "run_host_events": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "workspace_id",
+        "host",
+        "kind",
+        "task_name",
+        "task_action",
+        "task_uuid",
+        "play_name",
+        "ignored",
+        "msg",
+        "payload_ref",
+        "seq",
+        "created_at"
+      ]
+    },
+    "run_host_results": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "workspace_id",
+        "host",
+        "ok",
+        "changed",
+        "failures",
+        "unreachable",
+        "skipped",
+        "rescued",
+        "ignored",
+        "saw_unreachable",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "run_tasks": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "name",
+        "url",
+        "hmac_key",
+        "enabled",
+        "stage",
+        "enforcement_level",
+        "created_at",
+        "updated_at",
+        "workspace"
+      ]
+    },
+    "run_triggers": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "source_workspace_id",
+        "created_at",
+        "workspace",
+        "source_workspace"
+      ]
+    },
+    "runs": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "configuration_version_id",
+        "status",
+        "message",
+        "is_destroy",
+        "auto_apply",
+        "auto_apply_mode",
+        "auto_apply_declined_reason",
+        "plan_only",
+        "source",
+        "execution_backend",
+        "engine_version",
+        "terragrunt_enabled",
+        "terragrunt_version",
+        "resource_cpu",
+        "resource_memory",
+        "ee_resource_cpu",
+        "ee_resource_memory",
+        "ee_image",
+        "parallelism",
+        "configure_parallelism",
+        "ssh_host_key_policy",
+        "oidc_audiences",
+        "oidc_minted_targets",
+        "pool_id",
+        "pool_extra_ids",
+        "listener_id",
+        "error_message",
+        "peak_memory_bytes",
+        "peak_cpu_usec",
+        "runner_exit_code",
+        "runner_exit_reason",
+        "runner_exit_status",
+        "phase_profiles",
+        "target_addrs",
+        "replace_addrs",
+        "refresh_only",
+        "refresh",
+        "allow_empty_apply",
+        "save_plan",
+        "run_variables",
+        "module_overrides",
+        "module_impact_module_id",
+        "is_configure",
+        "configure_after_apply",
+        "dynamic_inventory_enabled",
+        "inventory_scripts_enabled",
+        "playbook",
+        "ansible_limit",
+        "is_drift_detection",
+        "has_changes",
+        "has_json_output",
+        "resource_additions",
+        "resource_changes",
+        "resource_destructions",
+        "resource_replacements",
+        "resource_imports",
+        "plan_resources",
+        "has_cost_estimate",
+        "cost_currency",
+        "cost_monthly_min",
+        "cost_monthly_max",
+        "cost_diff_min",
+        "cost_diff_max",
+        "job_name",
+        "job_namespace",
+        "vcs_commit_sha",
+        "vcs_branch",
+        "vcs_pull_request_number",
+        "vcs_apply_blocked_reason",
+        "vcs_actor_login",
+        "vcs_actor_user_id",
+        "plan_started_at",
+        "plan_finished_at",
+        "plan_state_serial",
+        "discard_reason",
+        "apply_started_at",
+        "apply_finished_at",
+        "configure_started_at",
+        "configure_finished_at",
+        "created_by",
+        "created_at",
+        "updated_at",
+        "workspace"
+      ]
+    },
+    "security_scan_results": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "engine",
+        "enforcement_level",
+        "severity_threshold",
+        "outcome",
+        "findings",
+        "summary",
+        "error",
+        "overridden_by",
+        "overridden_at",
+        "created_at"
+      ]
+    },
+    "slack_identity_links": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "slack_team_id",
+        "slack_user_id",
+        "terrapod_email",
+        "identity_provider",
+        "linked_via",
+        "linked_at"
+      ]
+    },
+    "state_versions": {
+      "disposition": "deferred except mapped workspace/state/configuration fields",
+      "fields": [
+        "id",
+        "workspace_id",
+        "serial",
+        "lineage",
+        "md5",
+        "sha256",
+        "state_size",
+        "resource_count",
+        "run_id",
+        "created_by",
+        "created_at",
+        "workspace"
+      ]
+    },
+    "task_stage_results": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "task_stage_id",
+        "run_task_id",
+        "status",
+        "message",
+        "callback_token",
+        "started_at",
+        "finished_at",
+        "created_at",
+        "task_stage",
+        "run_task"
+      ]
+    },
+    "task_stages": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "run_id",
+        "stage",
+        "status",
+        "created_at",
+        "updated_at",
+        "results"
+      ]
+    },
+    "token_signing_keys": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "key",
+        "provenance",
+        "created_at"
+      ]
+    },
+    "users": {
+      "disposition": "deferred",
+      "fields": [
+        "email",
+        "display_name",
+        "password_hash",
+        "is_active",
+        "last_login_at",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "variable_set_variables": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "variable_set_id",
+        "key",
+        "value",
+        "description",
+        "category",
+        "structured",
+        "value_source",
+        "sensitive",
+        "apply_only",
+        "configure_only",
+        "version_id",
+        "created_at",
+        "updated_at",
+        "variable_set"
+      ]
+    },
+    "variable_set_workspaces": {
+      "disposition": "deferred",
+      "fields": [
+        "variable_set_id",
+        "workspace_id",
+        "workspace"
+      ]
+    },
+    "variable_sets": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "name",
+        "description",
+        "global_set",
+        "priority",
+        "assignment_rule",
+        "created_at",
+        "updated_at",
+        "variables",
+        "workspace_assignments"
+      ]
+    },
+    "variables": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "workspace_id",
+        "key",
+        "value",
+        "description",
+        "category",
+        "structured",
+        "value_source",
+        "sensitive",
+        "apply_only",
+        "configure_only",
+        "version_id",
+        "created_at",
+        "updated_at",
+        "workspace"
+      ]
+    },
+    "vcs_connections": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "provider",
+        "name",
+        "server_url",
+        "token",
+        "github_app_id",
+        "github_installation_id",
+        "github_account_login",
+        "github_account_type",
+        "webhook_secret",
+        "owner_email",
+        "labels",
+        "allowed_repositories",
+        "status",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "workspace_agent_pools": {
+      "disposition": "deferred",
+      "fields": [
+        "workspace_id",
+        "agent_pool_id",
+        "ordinal",
+        "agent_pool"
+      ]
+    },
+    "workspace_remote_state_consumers": {
+      "disposition": "deferred",
+      "fields": [
+        "id",
+        "producer_workspace_id",
+        "consumer_workspace_id",
+        "created_at",
+        "created_by",
+        "producer_workspace",
+        "consumer_workspace"
+      ]
+    },
+    "workspaces": {
+      "disposition": "deferred except mapped workspace/state/configuration fields",
+      "fields": [
+        "id",
+        "name",
+        "execution_mode",
+        "auto_apply_mode",
+        "execution_backend",
+        "engine_version",
+        "ansible_version",
+        "ansible_execution_environment",
+        "ansible_collections",
+        "terragrunt_enabled",
+        "terragrunt_version",
+        "plan_apply_enabled",
+        "configure_enabled",
+        "default_run_kind",
+        "auto_configure_enabled",
+        "scheduled_configure_enabled",
+        "scheduled_configure_cron",
+        "scheduled_configure_timezone",
+        "scheduled_configure_last_at",
+        "configure_all_hosts",
+        "configure_after_apply",
+        "ssh_host_key_policy",
+        "dynamic_inventory_enabled",
+        "inventory_scripts_enabled",
+        "auto_configure_inventory_stamp",
+        "working_directory",
+        "config_directory",
+        "inventory_paths",
+        "default_playbook",
+        "default_limit",
+        "playbooks",
+        "hard_limit",
+        "stack",
+        "locked",
+        "lock_id",
+        "lock_reason",
+        "locked_by",
+        "agent_pool_links",
+        "resource_cpu",
+        "resource_memory",
+        "ee_resource_cpu",
+        "ee_resource_memory",
+        "parallelism",
+        "configure_parallelism",
+        "storage_location",
+        "oidc_audiences",
+        "labels",
+        "owner_email",
+        "vcs_connection_id",
+        "vcs_connection",
+        "vcs_repo_url",
+        "vcs_branch",
+        "vcs_last_commit_sha",
+        "vcs_last_polled_at",
+        "vcs_last_attempted_at",
+        "vcs_last_error",
+        "vcs_last_error_at",
+        "var_files",
+        "trigger_prefixes",
+        "vcs_workflow",
+        "allow_fork_pr_plans",
+        "auto_merge",
+        "auto_merge_strategy",
+        "plan_expiry_seconds",
+        "drift_detection_enabled",
+        "drift_detection_interval_seconds",
+        "drift_last_checked_at",
+        "drift_status",
+        "drift_latest_run_id",
+        "drift_ignore_rules",
+        "security_scan_enforcement",
+        "security_scan_engine",
+        "security_scan_severity_threshold",
+        "security_scan_skip_rules",
+        "state_diverged",
+        "slack_channel",
+        "ai_summary_mode",
+        "ai_summary_context",
+        "ai_policy_mode",
+        "debug_mode",
+        "lifecycle_state",
+        "lifecycle_reason",
+        "autodiscovery_pr_number",
+        "autodiscovery_rule_id",
+        "catalog_item_id",
+        "catalog_version_pin",
+        "catalog_input_values",
+        "catalog_update_block",
+        "created_at",
+        "updated_at",
+        "state_versions",
+        "variables",
+        "runs",
+        "engine",
+        "pulumi_bind_plan"
+      ]
+    }
+  }
+}

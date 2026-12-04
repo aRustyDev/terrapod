@@ -1,0 +1,38 @@
+{
+  "scenario": "cold",
+  "environment": "hosted-cloudflare-with-loopback-gateway",
+  "fixtureScope": "one acknowledged state, no configurations",
+  "fault": "canonical fixture route unavailable",
+  "faultAt": 1796355542715,
+  "preprovisionedTarget": true,
+  "sourceAccessAfterFault": "D1 fence and authority controls only",
+  "recoveredSequence": 1,
+  "receipts": [
+    {
+      "side": "source",
+      "outcome": "acknowledged",
+      "operationId": "sv-fa719b98-9d34-409f-83e2-8bbd9b05fd8e",
+      "sequence": 1,
+      "committedAt": 1796355540000,
+      "acknowledgedAt": 1796355541160,
+      "observedAt": 1796355542705,
+      "digest": "6e082b03dac1c5fc17f072ea87c57a66f7fcc274cb5fe374f73dc5667b0fb9b9"
+    },
+    {
+      "side": "target",
+      "outcome": "acknowledged",
+      "operationId": "sv-0914c9a8-22d3-4389-b8b8-84651ad38dfe",
+      "sequence": 2,
+      "committedAt": 1796355548000,
+      "acknowledgedAt": 1796355548996,
+      "observedAt": 1796355549561,
+      "digest": "4536b18fa35a4a18376361752d9f2003e2d5245b25ea7ff98acae1d2216a4920"
+    }
+  ],
+  "rpoMs": 1555,
+  "rtoMs": 6846,
+  "missingAcknowledged": [],
+  "missingReconciled": [],
+  "rpoStatus": "pass",
+  "rtoStatus": "pass"
+}
