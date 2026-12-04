@@ -5,6 +5,7 @@ import control from "./index";
 export { StateEvents, WorkspaceLists } from "./index";
 
 export function isPreviewRequest(method: string, path: string): boolean {
+  if (["GET", "PUT"].includes(method) && /^\/api\/(?:v1|terrapod\/v1)\/workspaces\/[A-Za-z0-9_.-]+\/remote-state-consumers$/.test(path)) return true;
   if (method === "GET" && ["/healthz", "/readyz", "/.well-known/terraform.json"].includes(path)) return true;
   const api = /^\/api\/(?:tfe\/v2|v2|terrapod\/v1|v1)(\/.*)$/.exec(path)?.[1];
   if (!api) return false;

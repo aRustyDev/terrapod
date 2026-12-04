@@ -83,13 +83,27 @@ export async function probeClients({ root, host, token, deniedToken, importedID,
   const apply = await command(createDir, ["apply", "-auto-approve", "-no-color", "-input=false"]);
   const imported = await command(importDir, ["import", "-no-color", "-input=false", "terrapod_workspace.probe", importedID]);
   const refresh = imported.ok ? await command(importDir, ["plan", "-refresh-only", "-no-color", "-input=false"]) : null;
-  let update = null, destroy = null;
+  let update = null, destroy = null, dataSource = null;
   if (imported.ok) {
+    await writeFile(join(importDir, "data.tf"), 'data "terrapod_workspace" "existing" { name = "provider-probe" }\noutput "lookup_id" { value = data.terrapod_workspace.existing.id }\n');
+    dataSource = await command(importDir, ["apply", "-auto-approve", "-no-color", "-input=false"]);
+    const lookup = await command(importDir, ["output", "-raw", "lookup_id"]);
+    if (!lookup.ok || lookup.output.trim() !== importedID) throw new Error("workspace data source returned the wrong ID");
+    await writeFile(join(importDir, "data.tf"), "");
     await writeFile(join(importDir, "main.tf"), source.replace("provider-probe", "provider-renamed"));
     update = await command(importDir, ["apply", "-auto-approve", "-no-color", "-input=false"]);
+    if (!update.ok) console.log("UPDATE_FAILURE " + update.output);
+    const renamed = await fetch(host + "/api/v1/workspaces/" + importedID, { headers: { authorization: "Bearer " + token } });
+    if (!renamed.ok || (await renamed.json()).data?.attributes?.name !== "provider-renamed") throw new Error("update did not preserve workspace ID and rename it");
     destroy = await command(importDir, ["destroy", "-auto-approve", "-no-color", "-input=false"]);
   }
+  const createdDestroy = apply.ok ? await command(createDir, ["destroy", "-auto-approve", "-no-color", "-input=false"]) : null;
+  if (!createdDestroy?.ok) throw new Error("created workspace destroy failed");
+  for (const name of ["provider-new", "provider-renamed"]) {
+    const list = await fetch(host + "/api/v1/workspaces?search[name]=" + name, { headers: { authorization: "Bearer " + token } });
+    if (!list.ok || (await list.json()).data.some(ws => ws.attributes.name === name)) throw new Error("destroy left workspace " + name);
+  }
   results.provider = { schema: resourceNames.includes("terrapod_workspace"), resources: resourceNames, data_sources: dataSourceNames, apply: classification(apply), import: classification(imported),
-    refresh: classification(refresh), update: classification(update), destroy: classification(destroy) };
+    refresh: classification(refresh), data_source: classification(dataSource), update: classification(update), destroy: classification(destroy) };
   return results;
 }
