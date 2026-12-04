@@ -1,3 +1,4 @@
+import { managedRunStatus } from "./managed-run-status";
 import { isVcsWorkspace, vcsEnabled, type VcsEnv } from "./vcs";
 import { createHash, createHmac } from "node:crypto";
 import { body, hash, HttpError, json, now, record, requireBearer, string } from "./http";
@@ -61,12 +62,7 @@ export const configureColumns = "c.id AS configure_id, c.status AS configure_sta
   " AND COALESCE(r.configure_after_apply, EXISTS (SELECT 1 FROM workspace_configure_handoffs h" +
   " WHERE h.workspace_id=r.workspace_id))) AS configure_effective";
 
-export function managedRunStatus(run: Run): string {
-  if (["queued", "running", "stopping"].includes(run.configure_status ?? "")) return "configuring";
-  if (run.configure_status === "failed") return "failed";
-  if (run.configure_status === "cancelled") return "cancelled";
-  return run.status;
-}
+export { managedRunStatus } from "./managed-run-status";
 
 function vcsApplySource(run: string, workspace: string) {
   return "(NOT EXISTS (SELECT 1 FROM vcs_configurations vc WHERE vc.configuration_id=" + run + ".configuration_version_id)" +
