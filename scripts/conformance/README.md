@@ -29,3 +29,7 @@ Set `TERRAPOD_FIXTURE_LISTENER_CA=1` for the local candidate listener join and h
 To include stock OpenTofu 1.12.4 discovery and init, pre-download the official `ghcr.io/opentofu/opentofu` image by verified digest. Set `TERRAPOD_TOFU_IMAGE` to its immutable reference for both commands. The fixture creates an isolated TLS bridge and a workspace. See [OpenTofu client adapter](TOFU-ADAPTER.md).
 
 Set `TERRAPOD_OPENSSL_BIN` to a compatible OpenSSL executable when the system `openssl` lacks Ed25519 or certificate extensions.
+
+## Native source fixture
+
+Use the [native upstream fixture](NATIVE-FIXTURE.md) when the Docker daemon has insufficient storage. Export `TERRAPOD_NATIVE_FIXTURE_ROOT` to select it. The normal capture and compare commands stay the same. The stock OpenTofu Docker client still needs an already cached immutable image.

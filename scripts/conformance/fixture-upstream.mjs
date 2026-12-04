@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const run = promisify(execFile);
-const SHA = '9f90abaad84d50556ee3bcd705eb9569439b5f35';
-const tokenScript = `import asyncio, os
+export const SHA = '9f90abaad84d50556ee3bcd705eb9569439b5f35';
+export const tokenScript = `import asyncio, os
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from terrapod.auth.api_tokens import create_api_token
 async def main():
@@ -19,12 +19,22 @@ async def main():
     await engine.dispose()
 asyncio.run(main())`;
 
-export async function startUpstream({ sourceDir }) {
+export async function verifyPinnedSource(sourceDir) {
   const source = resolve(sourceDir);
   const head = (await run('git', ['-C', source, 'rev-parse', 'HEAD'])).stdout.trim();
   if (head !== SHA) throw new Error(`Upstream source must be at ${SHA}, got ${head}`);
   const status = (await run('git', ['-C', source, 'status', '--porcelain', '--untracked-files=all'])).stdout;
   if (status.trim()) throw new Error('Upstream source checkout must be clean');
+  return source;
+}
+
+export async function startUpstream({ sourceDir, signal }) {
+  const source = await verifyPinnedSource(sourceDir);
+  const nativeRoot = process.env.TERRAPOD_NATIVE_FIXTURE_ROOT;
+  if (nativeRoot) {
+    const { startNative } = await import('./fixture-upstream-native.mjs');
+    return startNative({ source, root: nativeRoot, signal });
+  }
   const id = randomBytes(8).toString('hex');
   const project = `tpconf${id}`;
   const dir = await mkdtemp(join(tmpdir(), 'tpconf-'));
