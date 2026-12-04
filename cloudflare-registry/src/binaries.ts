@@ -1,6 +1,6 @@
 import * as openpgp from 'openpgp';
-import { acquireBinary } from './binary-upstream';
-import { HttpError, principal, downloadURL, stageBody, type RegistryEnv } from './core';
+import { acquireBinary, listVendorVersions } from './binary-upstream';
+import { HttpError, principal, downloadURL, stageBody, sealed, type RegistryEnv } from './core';
 type Row = Record<string, any>;
 const one = (env:RegistryEnv, sql:string, ...args:any[]) => env.DB.prepare(sql).bind(...args).first<Row>();
 const all = async (env:RegistryEnv, sql:string, ...args:any[]) => (await env.DB.prepare(sql).bind(...args).all<Row>()).results || [];
@@ -18,15 +18,27 @@ async function verify(env:RegistryEnv, manifest:string, sig:Uint8Array) {
  } catch { /* try the next registered trust anchor */ }
  throw new HttpError(422,'Signature did not verify against a registered key');
 }
+async function available(env:RegistryEnv,tool:string):Promise<string[]> {
+ const cached=await all(env,'SELECT p.version FROM binary_cache_platforms p JOIN binary_cache_versions v ON p.tool=v.tool AND p.version=v.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE p.tool=? UNION SELECT version FROM binary_upstream_platforms WHERE tool=?',tool,tool);
+ const online=sealed(env)?[]:await listVendorVersions(env,tool);
+ return [...new Set([...cached.map(x=>x.version),...online])].sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}));
+}
+async function resolveVersion(env:RegistryEnv,tool:string,version:string):Promise<string> {
+ if(!/^\d+(?:\.\d+)?$/.test(version)) return version;
+ const result=(await available(env,tool)).find(v=>v.startsWith(version+'.') && /^\d+\.\d+\.\d+$/.test(v));
+ if(!result) throw new HttpError(404,'Binary version not found'); return result;
+}
 export async function binaryRoutes(request:Request,env:RegistryEnv):Promise<Response|null> {
  const url=new URL(request.url), path=url.pathname.replace(/^\/api\/terrapod\/v1(?=\/)/,'/api/v1');
  if(!path.startsWith('/api/v1/binary-cache') && !path.startsWith('/api/v1/admin/binary-cache')) return null;
  const user=await principal(request,env,'either'); const admin=path.startsWith('/api/v1/admin/'); if(admin && user.role!=='admin') throw new HttpError(403,'Administrator required');
- if(path==='/api/v1/binary-cache/versions' && request.method==='GET') { const tool=url.searchParams.get('tool') || 'tofu'; if(!['terraform','tofu'].includes(tool)) throw new HttpError(400,'Unsupported tool'); const entries=await all(env,'SELECT DISTINCT p.version FROM binary_cache_platforms p JOIN binary_cache_versions v ON v.tool=p.tool AND v.version=p.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE p.tool=? ORDER BY p.version DESC',tool); const upstream=await all(env,'SELECT DISTINCT version FROM binary_upstream_platforms WHERE tool=?',tool); return Response.json({data:[...new Set([...entries,...upstream].map(v=>v.version))].sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))}); }
- if(path==='/api/v1/admin/binary-cache/warm' && request.method==='POST') { const body:any=await request.json(); const {tool,version,os,arch}=body; if(typeof tool!=='string' || typeof version!=='string' || typeof os!=='string' || typeof arch!=='string') throw new HttpError(400,'Invalid warm request'); let p=await one(env,'SELECT p.object_key FROM binary_cache_platforms p JOIN binary_cache_versions v ON v.tool=p.tool AND v.version=p.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE p.tool=? AND p.version=? AND p.os=? AND p.arch=?',tool,version,os,arch); if(!p) { await acquireBinary(env,tool,version,os,arch); p=await one(env,'SELECT object_key FROM binary_upstream_platforms WHERE tool=? AND version=? AND os=? AND arch=?',tool,version,os,arch); } if(!p) throw new HttpError(404,'Binary not cached'); return Response.json({status:'cached',download_url:await downloadURL(request,env,p.object_key)}); }
+ if(path==='/api/v1/binary-cache/versions' && request.method==='GET') { const tool=url.searchParams.get('tool') || 'tofu'; if(!['terraform','tofu'].includes(tool)) throw new HttpError(400,'Unsupported tool'); return Response.json({data:await available(env,tool)}); }
+ if(path==='/api/v1/admin/binary-cache/warm' && request.method==='POST') { const body:any=await request.json(); const {tool,os,arch}=body; let {version}=body; if(typeof tool!=='string' || !['terraform','tofu'].includes(tool) || typeof version!=='string' || typeof os!=='string' || typeof arch!=='string') throw new HttpError(400,'Invalid warm request'); version=await resolveVersion(env,tool,version); let p=await one(env,'SELECT p.object_key FROM binary_cache_platforms p JOIN binary_cache_versions v ON v.tool=p.tool AND v.version=p.version JOIN registry_gpg_keys k ON k.id=v.key_id WHERE p.tool=? AND p.version=? AND p.os=? AND p.arch=?',tool,version,os,arch); if(!p) { await acquireBinary(env,tool,version,os,arch); p=await one(env,'SELECT object_key FROM binary_upstream_platforms WHERE tool=? AND version=? AND os=? AND arch=?',tool,version,os,arch); } if(!p) throw new HttpError(404,'Binary not cached'); return Response.json({status:'cached',download_url:await downloadURL(request,env,p.object_key)}); }
  if(path==='/api/v1/admin/binary-cache' && request.method==='GET') { const list=await all(env,'SELECT * FROM binary_cache_platforms'); return Response.json({data:list.map(p=>({id:`${p.tool}/${p.version}/${p.os}/${p.arch}`,type:'cached-binaries',attributes:{tool:p.tool,version:p.version,os:p.os,arch:p.arch,shasum:p.sha256,attestation:'signature'}}))}); }
  const m=/^\/api\/v1\/(admin\/)?binary-cache\/([^/]+)\/([^/]+)\/(sha256sums(?:\.sig)?|([^/]+)\/([^/]+))$/.exec(path);
- if(!m) throw new HttpError(404,'Not found'); const [,adminPrefix,tool,version,action,os,arch]=m;
+ if(!m) throw new HttpError(404,'Not found'); const [,adminPrefix,tool,requestedVersion,action,os,arch]=m;
+ if(!['terraform','tofu'].includes(tool)) throw new HttpError(400,'Unsupported tool');
+ const version=adminPrefix ? requestedVersion : await resolveVersion(env,tool,requestedVersion);
  if(!['terraform','tofu'].includes(tool) || ![version,os,arch].filter(Boolean).every(valid)) throw new HttpError(400,'Invalid binary coordinates');
  let v=await one(env,'SELECT * FROM binary_cache_versions WHERE tool=? AND version=?',tool,version);
  if(adminPrefix && request.method==='PUT') {
