@@ -33,6 +33,14 @@ async function probe(name,args) {
 try {
  const existingResponse = await fetch(target.origin+'/api/v1/organizations/default/workspaces', {method:'POST', headers:{authorization:'Bearer '+target.adminToken,'content-type':'application/vnd.api+json'}, body:JSON.stringify({data:{attributes:{name:'preserve-existing','execution-mode':'local'}}})});
  assert.equal(existingResponse.status,201);
+ const existingID = (await existingResponse.json()).data.id;
+ const varsPath = target.origin+'/api/v1/workspaces/'+existingID+'/vars';
+ const headers = {authorization:'Bearer '+target.adminToken};
+ assert.equal((await fetch(varsPath)).status,401);
+ assert.equal((await fetch(varsPath,{method:'POST',headers})).status,404);
+ const variables = await fetch(varsPath,{headers});
+ assert.equal(variables.status,200);
+ assert.deepEqual((await variables.json()).data,[]);
  const base=['apply','--source','tfe','--skip-state','--state-file',state];
  await probe('preview',base); await probe('apply',[...base,'--apply']); await probe('rerun',[...base,'--apply']);
  await probe('verify',['verify','--state-file',state]); await probe('rollback-preview',['rollback','--state-file',state]); await probe('rollback',['rollback','--state-file',state,'--apply']);
