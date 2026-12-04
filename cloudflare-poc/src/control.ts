@@ -200,7 +200,9 @@ function workspaceAllowed(who: Actor, workspaceID: string): void {
 }
 
 function permitted(who: Actor, workspaceID: string, capability: string): boolean {
-  return !who.grants || Boolean(who.grants.get(workspaceID)?.has(capability));
+  const grants = who.grants?.get(workspaceID);
+  return !who.grants || Boolean(grants?.has(capability) || (capability === "state:read-metadata" &&
+    grants?.has("state:read")));
 }
 
 function requireCapability(who: Actor, workspaceID: string, capability: string): void {
@@ -257,6 +259,7 @@ function workspaceResource(ws: Workspace, who: Actor, request: Request) {
       name: ws.name,
       ...(!tfe ? { engine: "terraform" } : {}),
       description: "",
+      ...(!tfe ? { "execution-backend": "terraform", "resource-cpu": "1", "resource-memory": "2Gi", "ansible-collections": [] } : {}),
       "execution-mode": tfe && ws.execution_mode === "remote" ? "agent" : ws.execution_mode,
       "auto-apply": false,
       "allow-destroy-plan": true,
@@ -634,11 +637,26 @@ function executionMode(value: unknown): "local" | "remote" {
   return mode === "agent" ? "remote" : mode as "local" | "remote";
 }
 
-function validateNativeWorkspaceAttributes(request: Request, attrs: Record<string, unknown>, data: Record<string, unknown>): void {
+function validateNativeWorkspaceAttributes(request: Request, attrs: Record<string, unknown>, data: Record<string, unknown>, currentMode = "remote"): void {
   if (!/^\/api\/(?:v1|terrapod\/v1)\//.test(new URL(request.url).pathname)) return;
   if (data.relationships !== undefined && Object.keys(record(data.relationships)).length) throw new HttpError(422, "Unsupported workspace relationship");
   const supported = new Set(["name", "engine", "execution-mode", "working-directory", "agent-pool-id", "agent-pool-ids"]);
-  if (Object.keys(attrs).some(key => !supported.has(key))) throw new HttpError(422, "Unsupported workspace attribute");
+  const defaults: Record<string, unknown> = {
+    "execution-backend": "terraform", "resource-cpu": "1", "resource-memory": "2Gi", "engine-version": "latest",
+    "ai-policy-mode": "default", "ai-summary-mode": "default",
+    ...Object.fromEntries(["ai-summary-context", "config-directory", "default-run-kind", "scheduled-configure-cron",
+      "scheduled-configure-timezone", "slack-channel", "vcs-branch", "vcs-connection-id", "vcs-repo-url"].map(key => [key, ""])),
+    ...Object.fromEntries(["allow-fork-pr-plans", "auto-configure-enabled", "auto-merge", "configure-after-apply",
+      "configure-all-hosts", "configure-enabled", "debug-mode", "drift-detection-enabled", "dynamic-inventory-enabled",
+      "inventory-scripts-enabled", "plan-apply-enabled", "pulumi-bind-plan", "scheduled-configure-enabled", "terragrunt-enabled"].map(key => [key, false])),
+  };
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "plan-apply-enabled" && value === false && (attrs["execution-mode"] ?? currentMode) !== "local") throw new HttpError(422, "Unsupported workspace attribute");
+    if (supported.has(key)) continue;
+    if (key in defaults && value === defaults[key]) continue;
+    if (key === "ansible-collections" && Array.isArray(value) && value.length === 0) continue;
+    throw new HttpError(422, "Unsupported workspace attribute");
+  }
 }
 
 async function createWorkspace(request: Request, env: ControlEnv, who: Actor): Promise<Response> {
@@ -681,7 +699,7 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
     else admin(who);
     const data = record((await body(request)).data);
     const attrs = record(data.attributes);
-    validateNativeWorkspaceAttributes(request, attrs, data);
+    validateNativeWorkspaceAttributes(request, attrs, data, ws.execution_mode);
     if (attrs.engine !== undefined) throw new HttpError(422, "Workspace engine cannot be changed");
     const name = attrs.name === undefined ? null : string(attrs.name, workspaceName, "workspace name");
     const mode = attrs["execution-mode"] === undefined ? null : executionMode(attrs["execution-mode"]);
@@ -717,6 +735,25 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
     return lock(request, env, ws, who, path[3]);
   }
   if (path.length !== 3) throw new HttpError(404, "Not found");
+  if (path[2] === "remote-state-consumers" && request.method === "PUT" && /^\/api\/(?:v1|terrapod\/v1)\//.test(new URL(request.url).pathname)) {
+    if (who.grants) requireCapability(who, ws.id, "workspace:write");
+    else admin(who);
+    const input = await body(request);
+    if (!Array.isArray(input.data) || input.data.length !== 0) throw new HttpError(422, "Remote-state consumer assignments are not supported");
+    return json({ data: [] });
+  }
+  if (path[2] === "remote-state-consumers" && request.method === "GET" && /^\/api\/(?:v1|terrapod\/v1)\//.test(new URL(request.url).pathname)) {
+    requireCapability(who, ws.id, "state:read-metadata");
+    const params = new URL(request.url).searchParams;
+    const filter = params.get("filter[remote-state-consumer][type]");
+    if (filter !== null && filter !== "inbound" && filter !== "outbound") throw new HttpError(422, "Invalid remote-state consumer type");
+    const parse = (value: string | null) => value && /^\s*[+-]?\d+\s*$/.test(value) ? Number(value) : 0;
+    const requestedSize = parse(params.get("page[size]"));
+    const requestedPage = parse(params.get("page[number]"));
+    const size = Number.isSafeInteger(requestedSize) && requestedSize > 0 ? Math.min(requestedSize, 100) : null;
+    const page = size && Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
+    return json({ data: [], meta: { pagination: { "current-page": page, "page-size": size ?? 1, "total-count": 0, "total-pages": size ? 0 : 1 } } });
+  }
   if (path[2] === "runs" && request.method === "GET" && /^\/api\/(?:tfe\/v2|v2)\//.test(new URL(request.url).pathname)) {
     return listWorkspaceRuns(request, env, ws.id, async (workspaceID, permission) => {
       const capability = permission === "read" ? "run:read" : permission === "apply" ? "run:apply" : "run:cancel";
@@ -1063,7 +1100,7 @@ export async function handle(request: Request, env: ControlEnv): Promise<Respons
     if (!principal) throw new HttpError(404, "Identity not found");
     const ws = await workspace(env, who, path[3]);
     const allowed = new Set(["workspace:read", "workspace:write", "workspace:delete", "workspace:lock", "workspace:force-unlock",
-      "state:read", "state:write", "state:delete", "config:read", "config:upload", "run:read", "run:plan", "run:apply", "run:apply-destroy", "run:cancel"]);
+      "state:read", "state:read-metadata", "state:write", "state:delete", "config:read", "config:upload", "run:read", "run:plan", "run:apply", "run:apply-destroy", "run:cancel"]);
     if (request.method === "PUT") {
       const input = await body(request);
       if (!Array.isArray(input.capabilities) || input.capabilities.length > allowed.size ||

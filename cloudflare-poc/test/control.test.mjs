@@ -255,7 +255,38 @@ test("pinned provider and MCP workflow probes", { skip: !process.env.TP_CLIENT_B
   console.log("CLIENT_PROBE_RESULT " + JSON.stringify(result));
   assert.ok(result.mcp.tools_list && result.mcp.create && result.mcp.list && result.mcp.read && result.mcp.denied, "MCP catalog, workspace responses, or denial failed");
   assert.ok(result.provider.schema, "provider schema unavailable");
-  assert.ok(!Object.values(result.provider).includes("unexpected_failure"), "provider probe failed outside the documented API gaps");
+  for (const stage of ["apply", "import", "refresh", "data_source", "update", "destroy"]) assert.equal(result.provider[stage], "passed", stage);
+});
+
+test("native consumer lookup is scoped, paginated, and read-only", async () => {
+  const first = await newWorkspace("consumer-scope-a", "local");
+  const second = await newWorkspace("consumer-scope-b", "local");
+  const principal = "usr-" + randomBytes(32).toString("hex"), token = "cli." + randomBytes(32).toString("base64url");
+  await db.prepare("INSERT INTO identity_principals VALUES (?,?,?,?)").bind(principal, "consumer", principal, null).run();
+  await db.prepare("INSERT INTO identity_tokens (token_hash,principal_id,expires_at) VALUES (?,?,unixepoch()+3600)")
+    .bind(createHash("sha256").update(token).digest("hex"), principal).run();
+  await db.prepare("INSERT INTO identity_grants VALUES (?, ?, ?)").bind(principal, first, "state:read-metadata").run();
+  const path = "/api/v1/workspaces/" + first + "/remote-state-consumers";
+  const result = await request(path + "?filter[remote-state-consumer][type]=inbound&page[size]=5&page[number]=2", "GET", undefined, token);
+  assert.deepEqual(await result.json(), { data: [], meta: { pagination: { "current-page": 2, "page-size": 5, "total-count": 0, "total-pages": 0 } } });
+  assert.equal(result.status, 200);
+  assert.equal((await request(path + "?filter[remote-state-consumer][type]=bad", "GET", undefined, token)).status, 422);
+  assert.equal((await request("/api/v1/workspaces/" + second + "/remote-state-consumers", "GET", undefined, token)).status, 404);
+  assert.equal((await request(path, "POST", { data: {} }, admin)).status, 404);
+  assert.equal((await request(path, "PUT", { data: [] }, token)).status, 403);
+  assert.equal((await request(path, "PUT", { data: [{ id: second, type: "workspaces" }] }, admin)).status, 422);
+  assert.equal((await request(path, "PUT", { data: [] }, admin)).status, 200);
+  await db.prepare("DELETE FROM identity_grants WHERE principal_id = ? AND workspace_id = ?").bind(principal, first).run();
+  await db.prepare("INSERT INTO identity_grants VALUES (?, ?, ?)").bind(principal, first, "workspace:read").run();
+  assert.equal((await request(path, "GET", undefined, token)).status, 403);
+  await db.prepare("INSERT INTO identity_grants VALUES (?, ?, ?)").bind(principal, first, "state:read").run();
+  assert.equal((await request(path, "GET", undefined, token)).status, 200);
+  const remote = await newWorkspace("consumer-remote", "remote");
+  assert.equal((await request("/api/v1/workspaces/" + remote, "PATCH", { data: { attributes: { "plan-apply-enabled": false } } })).status, 422);
+  for (const [key, value] of Object.entries({ "resource-cpu": "2", "resource-memory": "4Gi", "execution-backend": "tofu", "ansible-collections": [{ name: "x" }], "debug-mode": true })) {
+    const response = await request("/api/v1/workspaces/" + first, "PATCH", { data: { attributes: { [key]: value } } });
+    assert.equal(response.status, 422, key);
+  }
 });
 
 test("release Go SDK exercises native workspace lifecycle and scoped denial", { skip: !process.env.TP_PINNED_SDK }, async () => {
