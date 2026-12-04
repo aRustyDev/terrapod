@@ -1268,6 +1268,49 @@ for (const [engine, binary] of [["OpenTofu", process.env.TP_TOFU_BIN], ["Terrafo
   }, async () => exerciseStockClient(binary, "qualify-output-" + engine.toLowerCase(), true));
 }
 
+async function stockExtraFixture(binary, name, useAdmin = false) {
+  const id = await newWorkspace(name, "local");
+  const token = useAdmin ? admin : await workspaceToken(id);
+  const dir = join(sandbox, name);
+  await import("node:fs/promises").then(fs => fs.mkdir(dir));
+  const config = join(dir, "cli.tfrc");
+  await writeFile(config, [
+    'host "terrapod.example" {',
+    '  services = { "tfe.v2" = "' + control + api + '/" }',
+    "}",
+    'credentials "terrapod.example" { token = "' + token + '" }',
+  ].join("\n"), { mode: 0o600 });
+  await writeFile(join(dir, "main.tf"), [
+    "terraform {", "  cloud {", '    hostname = "terrapod.example"',
+    '    organization = "default"', '    workspaces { name = "' + name + '" }', "  }", "}",
+    'resource "terraform_data" "probe" { input = "contract" }',
+  ].join("\n"));
+  const opts = { cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" }, timeout: 30_000 };
+  await run(binary, ["init", "-no-color", "-input=false"], opts);
+  return { id, opts };
+}
+
+for (const [engine, binary] of [["OpenTofu", process.env.TP_TOFU_BIN], ["Terraform", process.env.TP_TERRAFORM_BIN]]) {
+  test(`stock ${engine} imports a built-in resource`, { skip: !binary, timeout: 90_000 }, async () => {
+    const { opts } = await stockExtraFixture(binary, "stock-import-" + engine.toLowerCase());
+    await run(binary, ["import", "-no-color", "-input=false", "terraform_data.probe", "imported-id"], opts);
+    assert.match((await run(binary, ["state", "list"], opts)).stdout, /terraform_data\.probe/);
+  });
+  test(`stock ${engine} respects workspace locks and force-unlock`, { skip: !binary, timeout: 90_000 }, async () => {
+    const { id, opts } = await stockExtraFixture(binary, "stock-lock-" + engine.toLowerCase(), true);
+    assert.equal((await lock(id)).status, 200);
+    assert.equal((await attributes(await request(api + "/workspaces/" + id), 200)).attributes.locked, true);
+    await assert.rejects(run(binary, ["plan", "-no-color", "-input=false"], opts), error => { assert.match(error.stderr, /lock/i); return true; });
+    await assert.rejects(run(binary, ["force-unlock", "-force", id], opts), error => {
+      assert.match(error.stderr, /does not match existing lock ID/); return true;
+    });
+    assert.equal((await attributes(await request(api + "/workspaces/" + id), 200)).attributes.locked, true);
+    await run(binary, ["force-unlock", "-force", "default/stock-lock-" + engine.toLowerCase()], opts);
+    assert.equal((await attributes(await request(api + "/workspaces/" + id), 200)).attributes.locked, false);
+    await run(binary, ["plan", "-no-color", "-input=false"], opts);
+  });
+}
+
 test("fixed-host manual gateway streams exactly 256 MiB through encrypted staging", {
   skip: process.env.TP_LARGE_STATE !== "1", timeout: 180_000,
 }, async () => {
