@@ -1,0 +1,29 @@
+{
+  "case": "browser.state-download",
+  "upstream": {
+    "fingerprint": "9f90abaad84d50556ee3bcd705eb9569439b5f35",
+    "observation": {
+      "status": 200,
+      "filename": "state-4.json",
+      "matches": true,
+      "serial": 4
+    }
+  },
+  "candidate": {
+    "fingerprint": "sha256:bd16db96e62853528dffc31cceb6a1dd9a3fea39e8bd45ddf91771e62ec0d25c",
+    "fingerprintScope": "private source snapshot: src, migrations, transfer, broker excluding node_modules, gateway wrapper, package.json, package-lock.json",
+    "observation": {
+      "status": 200,
+      "filename": "state-4.json",
+      "matches": true,
+      "serial": 4
+    }
+  },
+  "negativeCheck": "Unapproved upload origin rejected before upload",
+  "note": "Synthetic data and local services only; final hardened packaged candidate and upstream smoke commands passed. Candidate Go build used the offline environment and a private build cache.",
+  "packagedSmoke": {
+    "candidate": "passed",
+    "upstream": "passed",
+    "foreignUploadOrigin": "rejected"
+  }
+}
