@@ -1,5 +1,6 @@
-import { HttpError, json, type Context, type Launch } from "./contracts";
+import { HttpError, identifier, json, resource, type Context, type Launch } from "./contracts";
 import { fixtureRunner, fixtureUser, parseFixture, resolveFixture } from "./fixture";
+import { authenticateTerraPod } from "./identity";
 import { handleManual, prepareJob } from "./manual";
 import { advanceWorkflow, handleWorkflow, prepareWorkflow } from "./workflows";
 import { handleSchedules, reconcileSchedules } from "./schedules";
@@ -14,6 +15,7 @@ interface Env extends NativeEnv {
   DB: D1Database;
   ARTIFACTS: R2Bucket;
   FIXTURE_CREDENTIALS?: string;
+  ANSIBLE_AUTH_MODE?: string;
 }
 
 const adapters: ControllerAdapters = {
@@ -52,8 +54,15 @@ export async function expireApprovals(ctx: Context) {
   }
 }
 
-export function controller(env: Env, actor: string, now: number | (() => number) = Date.now) {
-  return new Controller(env.DB, actor, now, { ...adapters, resolve: nativeResolver(env) });
+function terraPodAuth(env: Env) {
+  if (env.ANSIBLE_AUTH_MODE === "terrapod") return true;
+  if (env.ANSIBLE_AUTH_MODE === undefined || env.ANSIBLE_AUTH_MODE === "fixture") return false;
+  throw new HttpError(503, "Unsupported Ansible authentication mode");
+}
+
+export function controller(env: Env, actor: string, now: number | (() => number) = Date.now, tokenHash?: string) {
+  const identity = terraPodAuth(env) ? { tokenHash } : undefined;
+  return new Controller(env.DB, actor, now, { ...adapters, resolve: nativeResolver(env) }, identity);
 }
 
 export default {
@@ -61,16 +70,30 @@ export default {
     const pathname = new URL(request.url).pathname;
     try {
       if (pathname === "/readyz" && request.method === "GET") {
-        parseFixture(env.FIXTURE_CREDENTIALS);
+        if (terraPodAuth(env)) {
+          await env.DB.batch([
+            env.DB.prepare("SELECT token_hash FROM identity_tokens LIMIT 0"),
+            env.DB.prepare("SELECT g.capability FROM identity_grants g JOIN workspaces w ON w.id = g.workspace_id WHERE w.deleted_at IS NULL LIMIT 0"),
+          ]);
+        } else parseFixture(env.FIXTURE_CREDENTIALS);
         await env.DB.prepare("SELECT 1 FROM ansible_launches LIMIT 1").first();
         return new Response(null, { status: 204 });
       }
       const api = "/api/v1/ansible/";
       const internal = "/internal/ansible/v1/";
       if (pathname.startsWith(api)) {
-        const actor = await fixtureUser(request, parseFixture(env.FIXTURE_CREDENTIALS));
-        const control = controller(env, actor);
+        const session = terraPodAuth(env) ? await authenticateTerraPod(env.DB, request) : null;
+        const actor = session?.actor ?? await fixtureUser(request, parseFixture(env.FIXTURE_CREDENTIALS));
+        const control = controller(env, actor, Date.now, session?.tokenHash);
         const path = pathname.slice(api.length).split("/");
+        if (path.length === 3 && path[0] === "workspaces" && path[2] === "permissions" && request.method === "GET") {
+          const workspace = identifier(path[1], "workspace id");
+          const capabilities = await control.capabilities(workspace);
+          if (!capabilities.includes("run:read")) throw new HttpError(403, "Workspace capability required");
+          return json({ data: resource("ansible-permissions", workspace, {
+            actor, capabilities, "container-dispatch": Boolean(env.NATIVE_RUNNER && env.NATIVE_INPUTS),
+          }) });
+        }
         const result = await handleManual(control, request, path) ?? await handleWorkflow(control, request, path) ?? await handleSchedules(control, request, path) ?? await handleLifecycle(control, request, path) ?? await nativePublicRoute(control, env, request, path);
         if (result) return result;
       }

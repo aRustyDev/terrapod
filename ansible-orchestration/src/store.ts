@@ -2,6 +2,7 @@ import {
   HttpError, identifier, type Capability, type Context, type Definition, type JobSelectors, type Kind,
   type Launch, type LaunchPlan, type Page, type PinnedJob, type Rows, type ScheduleAdmission,
 } from "./contracts";
+import { workspaceCapabilities, workspaceGrantCheck, type TerraPodIdentity } from "./identity";
 
 type DefinitionRow = Omit<Definition, "attributes"> & { attributes: string };
 interface StateRow { state: string; fingerprint: string | null }
@@ -38,23 +39,36 @@ export async function fingerprint(value: unknown): Promise<string> {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export const grant = "EXISTS (SELECT 1 FROM ansible_grants WHERE actor = ? AND workspace = ? AND capability = ?)";
-
 type CommitEffects = (launch: Launch, mutation: string) => D1PreparedStatement[];
 
 export class Controller implements Context {
-  constructor(readonly db: D1Database, readonly actor: string, private clock: number | (() => number), private adapters: ControllerAdapters) {}
+  constructor(
+    readonly db: D1Database,
+    readonly actor: string,
+    private clock: number | (() => number),
+    private adapters: ControllerAdapters,
+    private identity?: TerraPodIdentity,
+  ) {}
 
   get now() { return typeof this.clock === "number" ? this.clock : this.clock(); }
 
-  asActor(actor: string) { return new Controller(this.db, actor, this.clock, this.adapters); }
+  asActor(actor: string) {
+    const identity = actor === this.actor || !this.identity ? this.identity : {};
+    return new Controller(this.db, actor, this.clock, this.adapters, identity);
+  }
+
+  capabilities(workspace: string) {
+    return workspaceCapabilities(this.db, this.actor, workspace, this.identity);
+  }
 
   async require(workspace: string, capability: Capability) {
-    const access = await this.db.prepare(
-      "SELECT MAX(capability = ?) AS allowed FROM ansible_grants WHERE actor = ? AND workspace = ?",
-    ).bind(capability, this.actor, workspace).first<number | null>("allowed");
-    if (access === null) throw new HttpError(404, "Workspace resource not found");
-    if (!access) throw new HttpError(403, "Workspace capability required");
+    if (!(await this.capabilities(workspace)).includes(capability)) {
+      throw new HttpError(403, "Workspace capability required");
+    }
+  }
+
+  grantCheck(workspace: string, capability: Capability) {
+    return workspaceGrantCheck(this.actor, workspace, capability, this.identity);
   }
 
   resolveJob(selectors: JobSelectors) { return this.adapters.resolve(this.actor, selectors); }
@@ -87,17 +101,19 @@ export class Controller implements Context {
 
   async createDefinition(kind: Kind, workspace: string, attributes: Record<string, unknown>) {
     const definition = { id: crypto.randomUUID(), workspace, kind, revision: 1, attributes };
+    const grant = this.grantCheck(workspace, "ansible:manage");
     const row = await this.db.prepare(
-      "INSERT INTO ansible_definitions (id, workspace, kind, revision, attributes) SELECT ?, ?, ?, 1, ? WHERE " + grant,
-    ).bind(definition.id, workspace, kind, JSON.stringify(attributes), this.actor, workspace, "ansible:manage").run();
+      "INSERT INTO ansible_definitions (id, workspace, kind, revision, attributes) SELECT ?, ?, ?, 1, ? WHERE " + grant.sql,
+    ).bind(definition.id, workspace, kind, JSON.stringify(attributes), ...grant.values).run();
     if (!row.meta.changes) throw new HttpError(403, "Workspace capability required");
     return definition;
   }
 
   async updateDefinition(definition: Definition, attributes: Record<string, unknown>) {
+    const grant = this.grantCheck(definition.workspace, "ansible:manage");
     const result = await this.db.prepare(
-      "UPDATE ansible_definitions SET attributes = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND archived_at IS NULL AND " + grant,
-    ).bind(JSON.stringify(attributes), definition.id, definition.revision, this.actor, definition.workspace, "ansible:manage").run();
+      "UPDATE ansible_definitions SET attributes = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND archived_at IS NULL AND " + grant.sql,
+    ).bind(JSON.stringify(attributes), definition.id, definition.revision, ...grant.values).run();
     if (!result.meta.changes) {
       await this.require(definition.workspace, "ansible:manage");
       throw new HttpError(409, "Template revision changed");
@@ -106,9 +122,10 @@ export class Controller implements Context {
   }
 
   async archiveDefinition(definition: Definition) {
+    const grant = this.grantCheck(definition.workspace, "ansible:manage");
     const result = await this.db.prepare(
-      "UPDATE ansible_definitions SET archived_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND archived_at IS NULL AND " + grant,
-    ).bind(this.now, definition.id, definition.revision, this.actor, definition.workspace, "ansible:manage").run();
+      "UPDATE ansible_definitions SET archived_at = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND archived_at IS NULL AND " + grant.sql,
+    ).bind(this.now, definition.id, definition.revision, ...grant.values).run();
     if (!result.meta.changes) {
       await this.require(definition.workspace, "ansible:manage");
       throw new HttpError(409, "Template revision changed");
@@ -172,9 +189,10 @@ export class Controller implements Context {
     };
     this.adapters.advance(launch, this.now);
     const definitionChecks = plan.definitions.map(({ id, revision }) => ({ id, revision }));
+    const grant = this.grantCheck(launch.workspace, "run:apply");
     const insert = this.db.prepare(
       "INSERT INTO ansible_launches (id, workspace, actor, target, created_at, status, revision, state, mutation, replay_key, fingerprint)" +
-      " SELECT ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE " + grant +
+      " SELECT ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE " + grant.sql +
       " AND NOT EXISTS (SELECT 1 FROM json_each(?) AS required WHERE NOT EXISTS (" +
       "SELECT 1 FROM ansible_definitions WHERE id = json_extract(required.value, '$.id') AND revision = json_extract(required.value, '$.revision')" +
       " AND workspace = ? AND archived_at IS NULL))" +
@@ -183,7 +201,7 @@ export class Controller implements Context {
       " ON CONFLICT (workspace, actor, replay_key) DO NOTHING",
     ).bind(
       launch.id, launch.workspace, this.actor, target.id, this.now, launch.status, encode(launch), launch.id, key, hash,
-      this.actor, launch.workspace, "run:apply", JSON.stringify(definitionChecks), launch.workspace,
+      ...grant.values, JSON.stringify(definitionChecks), launch.workspace,
       ...(schedule ? [target.id, ...schedule.guard.values] : []),
     );
     const [result] = await this.db.batch([
@@ -201,12 +219,13 @@ export class Controller implements Context {
       this.adapters.advance(launch, this.now);
       launch.revision++;
       const mutation = crypto.randomUUID();
+      const grant = capability ? this.grantCheck(launch.workspace, capability) : null;
       const [result] = await this.db.batch([
         this.db.prepare(
           "UPDATE ansible_launches SET state = ?, status = ?, revision = ?, mutation = ? WHERE id = ? AND revision = ?" +
-          (capability ? " AND " + grant : ""),
+          (grant ? " AND " + grant.sql : ""),
         ).bind(encode(launch), launch.status, launch.revision, mutation, id, currentRevision,
-          ...(capability ? [this.actor, launch.workspace, capability] : [])),
+          ...(grant?.values ?? [])),
         this.audit(id, mutation, action), ...(effects?.(launch, mutation) ?? []),
       ]);
       if (result.meta.changes) return launch;

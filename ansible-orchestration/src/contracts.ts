@@ -104,6 +104,7 @@ export interface Context {
   now: number;
   asActor(actor: string): Context;
   require(workspace: string, capability: Capability): Promise<void>;
+  grantCheck(workspace: string, capability: Capability): { sql: string; values: string[] };
   resolveJob(selectors: JobSelectors): Promise<Omit<PinnedJob, "answers">>;
   getDefinition(kind: Kind, id: string, includeArchived?: boolean): Promise<Definition>;
   getDefinitions(kind: Kind, workspace: string, ids: string[]): Promise<Definition[]>;

@@ -28,6 +28,7 @@ export default defineConfig(({ mode }) => {
       DB: bindings.d1({ name }),
       ARTIFACTS: bindings.r2({ name: name + "-artifacts" }),
       FIXTURE_CREDENTIALS: bindings.secret(),
+      ...(process.env.TP_ANSIBLE_AUTH_MODE ? { ANSIBLE_AUTH_MODE: bindings.text(process.env.TP_ANSIBLE_AUTH_MODE) } : {}),
       ...(app ? {
         NATIVE_INPUTS: bindings.secret(),
         NATIVE_IMAGE: bindings.text(image!),
