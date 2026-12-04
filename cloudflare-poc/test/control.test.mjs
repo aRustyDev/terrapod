@@ -24,6 +24,7 @@ const runnerToken = randomBytes(24).toString("hex");
 const grantKey = randomBytes(32).toString("hex");
 let sandbox, pool, control, transfer, gatewayProcess, sopsProcess, db, storage, proxy;
 let providerPayloadKeys;
+let outputRequests;
 let commitFault;
 let proofFault;
 let sourceFault;
@@ -116,6 +117,7 @@ before(async () => {
     }
   }
   proxy = createServer(async (req, res) => {
+    if (outputRequests) outputRequests.push(req.url);
     const proofRequest = req.url.endsWith("/unchanged");
     const sourceRequest = req.url.startsWith("/internal/state-gateway/versions/") && req.url.endsWith("/source");
     const fault = proofRequest ? proofFault : sourceRequest ? sourceFault : req.url.includes("/commit/") ? commitFault : undefined;
@@ -240,6 +242,44 @@ function upload(version, bytes) {
 async function current(id, token = admin) {
   return attributes(await request(api + "/workspaces/" + id + "/current-state-version", "GET", undefined, token), 200);
 }
+
+test("output collection and reveal enforce separate grants", async () => {
+  const ws = await newWorkspace("output-grants", "local");
+  const bytes = JSON.stringify({ version: 4, serial: 1, lineage: "test-lineage", resources: [], outputs: {
+    "éclair": { value: "bonjour", type: "string" }, untyped: { value: 7 }, greeting: { value: "hello", type: "string" }, token: { value: "secret-value", type: "string", sensitive: true },
+  } });
+  assert.equal((await lock(ws)).status, 200);
+  const sv = await attributes(await reserve(ws, bytes, 1), 201);
+  assert.equal((await upload(sv, bytes)).status, 200);
+  assert.equal((await lock(ws, "unlock")).status, 200);
+  const principal = "usr-" + randomBytes(32).toString("hex"), token = "cli." + randomBytes(32).toString("base64url");
+  await db.prepare("INSERT INTO identity_principals VALUES (?,?,?,?)").bind(principal, "outputs", principal, null).run();
+  await db.prepare("INSERT INTO identity_tokens (token_hash,principal_id,expires_at) VALUES (?,?,unixepoch()+3600)")
+    .bind(createHash("sha256").update(token).digest("hex"), principal).run();
+  await db.prepare("INSERT INTO identity_grants VALUES (?,?,?)").bind(principal, ws, "workspace:read").run();
+  const collection = api + "/workspaces/" + ws + "/current-state-version-outputs";
+  assert.equal((await request(collection, "GET", undefined, token)).status, 403);
+  await db.prepare("INSERT INTO identity_grants VALUES (?,?,?)").bind(principal, ws, "state:read-metadata").run();
+  const response = await request(collection, "GET", undefined, token);
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  assert.ok(!text.includes("secret-value"));
+  const outputs = JSON.parse(text).data;
+  assert.equal(outputs.find(o => o.attributes.name === "greeting").attributes.value, "hello");
+  assert.equal(outputs.find(o => o.attributes.name === "untyped").attributes["detailed-type"], null);
+  const pagination = await (await request(collection + "?page[number]=2", "GET", undefined, token)).json();
+  assert.equal(pagination.meta.pagination["current-page"], 1);
+  assert.equal(pagination.meta.pagination["total-pages"], 1);
+  const secret = outputs.find(o => o.attributes.name === "token");
+  assert.ok(!("value" in secret.attributes));
+  assert.equal(secret.attributes["detailed-type"], "string");
+  assert.equal((await request(api + "/state-version-outputs/" + secret.id, "GET", undefined, token)).status, 403);
+  await db.prepare("INSERT INTO identity_grants VALUES (?,?,?)").bind(principal, ws, "state:read").run();
+  const reveal = await attributes(await request(api + "/state-version-outputs/" + secret.id, "GET", undefined, token), 200);
+  assert.equal(reveal.attributes.value, "secret-value");
+  const unicode = outputs.find(o => o.attributes.name === "éclair");
+  assert.equal((await attributes(await request(api + "/state-version-outputs/" + encodeURIComponent(unicode.id), "GET", undefined, token), 200)).attributes.value, "bonjour");
+});
 
 test("pinned provider and MCP workflow probes", { skip: !process.env.TP_CLIENT_BIN_DIR }, async () => {
   assert.ok(process.env.TP_TOFU_BIN, "set TP_TOFU_BIN to the OpenTofu executable");
@@ -1161,7 +1201,7 @@ async function exerciseStockClient(binary, name, qualifyOutput = false) {
   const config = join(dir, "cli.tfrc");
   await writeFile(config, [
     'host "terrapod.example" {',
-    '  services = { "tfe.v2" = "' + control + api + '/" }',
+    '  services = { "tfe.v2" = "http://127.0.0.1:' + proxy.address().port + api + '/" }',
     "}",
     'credentials "terrapod.example" { token = "' + token + '" }',
   ].join("\n"));
@@ -1175,6 +1215,7 @@ async function exerciseStockClient(binary, name, qualifyOutput = false) {
     "}",
     'resource "terraform_data" "example" { input = "from-stock-tofu" }',
     'output "probe" { value = "contract" }',
+    'output "secret" {', '  value = "hidden"', '  sensitive = true', '}',
   ].join("\n"));
   const opts = {
     cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" },
@@ -1193,14 +1234,21 @@ async function exerciseStockClient(binary, name, qualifyOutput = false) {
   await run(binary, ["state", "push", pushed], opts);
   assert.equal(JSON.parse((await run(binary, ["state", "pull"], opts)).stdout).outputs.cli_contract.value, "pushed");
   if (qualifyOutput) {
-    assert.equal(JSON.parse((await run(binary, ["output", "-json"], opts)).stdout).probe.value, "contract");
+    outputRequests = [];
+    const output = JSON.parse((await run(binary, ["output", "-json"], opts)).stdout);
+    assert.ok(outputRequests.some(path => path.includes("current-state-version-outputs")));
+    assert.ok(outputRequests.some(path => path.includes("state-version-outputs/wsout-")));
+    assert.ok(!outputRequests.some(path => /state-versions\/.*(?:download|content)/.test(path)));
+    outputRequests = undefined;
+    assert.equal(output.probe.value, "contract");
+    assert.equal(output.secret.value, "hidden");
   }
 }
 
 test("stock OpenTofu local execution publishes real state through the gateway", {
   skip: !process.env.TP_TOFU_BIN, timeout: 90_000,
 }, async () => {
-  await exerciseStockClient(process.env.TP_TOFU_BIN, "stock-tofu");
+  await exerciseStockClient(process.env.TP_TOFU_BIN, "stock-tofu", true);
 });
 
 async function exerciseStockRemote(binary, engine) {
@@ -1286,8 +1334,7 @@ test("stock Terraform local execution publishes real state through the gateway",
   await exerciseStockClient(process.env.TP_TERRAFORM_BIN, "stock-terraform");
 });
 
-// Opt in to the currently unsupported state-version outputs contract. This is
-// a real assertion so qualification fails until the endpoint is implemented.
+// Opt in to stock client state-version output qualification.
 for (const [engine, binary] of [["OpenTofu", process.env.TP_TOFU_BIN], ["Terraform", process.env.TP_TERRAFORM_BIN]]) {
   test(`stock ${engine} state-version output qualification`, {
     skip: !binary || process.env.TP_QUALIFY_OUTPUT !== "1", timeout: 90_000,
@@ -1302,7 +1349,7 @@ async function stockExtraFixture(binary, name, useAdmin = false) {
   const config = join(dir, "cli.tfrc");
   await writeFile(config, [
     'host "terrapod.example" {',
-    '  services = { "tfe.v2" = "' + control + api + '/" }',
+    '  services = { "tfe.v2" = "http://127.0.0.1:' + proxy.address().port + api + '/" }',
     "}",
     'credentials "terrapod.example" { token = "' + token + '" }',
   ].join("\n"), { mode: 0o600 });
