@@ -1,3 +1,4 @@
+import { managedRunStatus } from "./managed-run-status";
 import { HttpError, record, string } from "./http";
 import { createVcsProvider, normalizeWebhook, parseRepository, repositoryAllowed, verifyWebhook } from "./vcs-providers";
 import { getActiveConnection } from "./vcs-connections";
@@ -8,6 +9,7 @@ export interface VcsEnv {
   VCS_FIXTURE?: Fetcher;
   VCS_FIXTURE_KEY?: string;
   PUBLIC_URL?: string;
+  CONFIGURE_ENABLED?: string;
 }
 interface Binding {
   workspace_id: string;
@@ -355,6 +357,7 @@ interface StatusRow {
   status: string;
   discarded: number;
   plan_only: number;
+  configure_status?: string | null;
 }
 
 async function publishPullSummary(env: VcsEnv, provider: Awaited<ReturnType<typeof providerFor>>, run: StatusRow, lease: string) {
@@ -369,7 +372,9 @@ async function publishPullSummary(env: VcsEnv, provider: Awaited<ReturnType<type
     return;
   }
   try {
-    const runs = await env.DB.prepare("SELECT s.*,r.status,r.discarded,r.plan_only FROM vcs_run_status s JOIN managed_runs r ON r.id=s.run_id" +
+    const runs = await env.DB.prepare("SELECT s.*,r.status,r.discarded,r.plan_only" + (env.CONFIGURE_ENABLED === "true" ? ",c.status AS configure_status" : "") +
+      " FROM vcs_run_status s JOIN managed_runs r ON r.id=s.run_id" +
+      (env.CONFIGURE_ENABLED === "true" ? " LEFT JOIN configure_runs c ON c.parent_run_id=r.id" : "") +
       " WHERE s.connection_id=? AND s.repository=? AND s.pull_number=? AND s.commit_sha=? ORDER BY s.context LIMIT 100")
       .bind(...target,run.commit_sha).all<StatusRow>();
     await provider.comment(run.repository,run.pull_number!,
@@ -392,11 +397,12 @@ async function publishPullSummary(env: VcsEnv, provider: Awaited<ReturnType<type
   }
 }
 function commitStatus(row: StatusRow) {
-  switch (row.status) {
+  switch (managedRunStatus(row)) {
     case "queued": return {state:"pending",description:"Waiting for runner"} as const;
     case "planning": return {state:"running",description:"Plan in progress"} as const;
     case "planned": return {state:"running",description:"Awaiting confirmation"} as const;
     case "apply_queued": return {state:"pending",description:"Waiting to apply"} as const;
+    case "configuring": return {state:"running",description:"Configure in progress"} as const;
     case "applying": return {state:"running",description:"Apply in progress"} as const;
     case "applied": return {state:"success",description:row.plan_only ? "Plan finished" : "Run complete"} as const;
     case "cancelled": return row.discarded ? {state:"failure",description:"Plan discarded"} as const :
@@ -418,8 +424,10 @@ export async function publishVcsStatuses(env: VcsEnv): Promise<void> {
     if (!held) continue;
     let generation: number | null = null;
     try {
-      const current = await env.DB.prepare("SELECT s.*,r.status,r.discarded,r.plan_only FROM vcs_run_status s" +
-        " JOIN managed_runs r ON r.id=s.run_id WHERE s.run_id=? AND s.lease=?").bind(row.run_id,lease).first<StatusRow>();
+      const current = await env.DB.prepare("SELECT s.*,r.status,r.discarded,r.plan_only" + (env.CONFIGURE_ENABLED === "true" ? ",c.status AS configure_status" : "") +
+        " FROM vcs_run_status s JOIN managed_runs r ON r.id=s.run_id" +
+        (env.CONFIGURE_ENABLED === "true" ? " LEFT JOIN configure_runs c ON c.parent_run_id=r.id" : "") +
+        " WHERE s.run_id=? AND s.lease=?").bind(row.run_id,lease).first<StatusRow>();
       if (!current) continue;
       const provider = await providerFor(env,current.connection_id,current.repository);
       await provider.setStatus(current.repository,current.commit_sha,{...commitStatus(current),context:current.context,
