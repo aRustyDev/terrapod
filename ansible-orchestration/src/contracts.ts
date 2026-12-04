@@ -62,6 +62,7 @@ export interface Node {
   decision?: { actor: string; at: number; action: "approve" | "deny" };
   attempt?: Attempt;
   result?: JobResult;
+  nativeArtifacts?: Partial<Record<string, { digest: string; size: number }>>;
 }
 export interface Edge {
   from: string;
@@ -184,7 +185,7 @@ export function launchResource(item: Launch, permissions: Record<string, boolean
       project: job.project, commit: job.commit, playbook: job.playbook, inventory: job.inventory,
       image: job.image, pool: job.pool, "survey-questions": Object.keys(job.answers),
     } } : {}),
-    ...(result ? { result: { targets: result.targets, hosts: result.hosts, "has-artifact": Boolean(result.artifact) } } : {}),
+    ...(result ? { result: { targets: result.targets, hosts: result.hosts, "has-artifact": Boolean(result.artifact || node.nativeArtifacts) } } : {}),
   }));
   return resource("launches", item.id, {
     "workspace-id": item.workspace, actor: item.actor, target: item.target, "created-at": new Date(item.createdAt).toISOString(),

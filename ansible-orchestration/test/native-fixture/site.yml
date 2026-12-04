@@ -1,0 +1,14 @@
+- name: Prove a real write and read on the disposable Linux target
+  hosts: all
+  gather_facts: false
+  tasks:
+    - ansible.builtin.copy:
+        content: TP_REAL_CONTAINER_RECEIPT
+        dest: /tmp/terrapod-native-proof
+        mode: "0600"
+    - ansible.builtin.slurp:
+        src: /tmp/terrapod-native-proof
+      register: written
+    - ansible.builtin.assert:
+        that: written.content | b64decode == 'TP_REAL_CONTAINER_RECEIPT'
+        success_msg: TP_REAL_CONTAINER_RECEIPT
