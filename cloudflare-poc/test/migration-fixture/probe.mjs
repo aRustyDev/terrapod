@@ -25,6 +25,7 @@ async function probe(name,args) {
  let code=0, out='';
  try {const r=await run(process.env.MIGRATOR_BIN,args,{cwd:dir,env,timeout:30000});out=r.stdout+r.stderr;} catch(e) {code=e.code??null;out=(e.stdout??'')+(e.stderr??'');}
  const response=await fetch(target.origin+'/api/v1/workspaces',{headers:{authorization:'Bearer '+target.adminToken}});
+ assert.equal(response.status,200,'workspace list failed after '+name);
  const body=await response.json();
  const migrated=(body.data??[]).find(x=>x.attributes?.name==='migrate-fixture');
  results.push({name,code,workspaceID:migrated?.id??null,engineVersion:migrated?.attributes?.['engine-version']??null,output:out.replaceAll(target.adminToken,'<target-token>').replaceAll(env.TFE_TOKEN,'<source-token>').replaceAll(target.origin,'<target>').replaceAll(env.TFE_ADDRESS,'<source>').replaceAll(dir,'<probe>'),workspaceListStatus:response.status,workspaceExists:(body.data??[]).some(x=>x.attributes?.name==='migrate-fixture')});
@@ -39,7 +40,9 @@ try {
  assert.deepEqual(results.map(x=>x.workspaceExists), [false,true,true,true,true,false]);
  assert(results[1].workspaceID);
  for (const result of results.slice(1,5)) { assert.equal(result.workspaceID,results[1].workspaceID); assert.equal(result.engineVersion,'1.12.4'); }
- const finalList = await (await fetch(target.origin+'/api/v1/workspaces',{headers:{authorization:'Bearer '+target.adminToken}})).json();
+ const finalResponse = await fetch(target.origin+'/api/v1/workspaces',{headers:{authorization:'Bearer '+target.adminToken}});
+ assert.equal(finalResponse.status,200);
+ const finalList = await finalResponse.json();
  assert(finalList.data.some(x=>x.attributes.name==='preserve-existing'));
  const result={candidate:target.fingerprint,results,sourceCalls:calls};
  await writeFile(dir+'/results.json',JSON.stringify(result,null,2)+'\n',{mode:0o600});

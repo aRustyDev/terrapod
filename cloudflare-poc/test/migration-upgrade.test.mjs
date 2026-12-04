@@ -77,6 +77,10 @@ test("primary 0004 data survives every later migration with locks and state inta
   assert.equal(db.prepare("SELECT state_diverged FROM workspaces WHERE id='ws-diverged'").get().state_diverged, 1);
   assert.equal(db.prepare("SELECT save_plan FROM managed_runs WHERE id='run-planned'").get().save_plan, 0);
   db.exec("INSERT INTO workspaces (id,name,created_at) VALUES ('ws-post','post',1)");
+  assert.equal(db.prepare("SELECT engine_version FROM workspaces WHERE id='ws-post'").get().engine_version, "latest");
+  db.exec("INSERT INTO workspaces (id,name,execution_mode,engine_version,created_at) VALUES ('ws-pinned','pinned','local','1.12.4',1)");
+  assert.throws(() => db.exec("UPDATE workspaces SET execution_mode='remote' WHERE id='ws-pinned'"), /CHECK constraint failed/);
+  db.exec("UPDATE workspaces SET execution_mode='remote', engine_version='latest' WHERE id='ws-pinned'");
   db.exec("INSERT INTO managed_runs (id,workspace_id,actor,status,created_at,updated_at) VALUES ('run-post','ws-post','user','queued',1,1)");
   assert.equal(db.prepare("SELECT lock_owner FROM workspaces WHERE id='ws-post'").get().lock_owner, "run:run-post");
   db.close();
