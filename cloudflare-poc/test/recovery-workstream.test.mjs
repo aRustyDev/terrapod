@@ -89,7 +89,10 @@ test("a contiguous, verified follower and a durable old-writer fence precede pro
   const attempts = await Promise.allSettled([promote(promotion), promote({ ...promotion, operation: "operation-02" })]);
   const winner = attempts.findIndex(result => result.status === "fulfilled");
   assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
-  assert.equal(await promote({ ...promotion, operation: "operation-0" + (winner + 1) }), 2);
+  const completed = { ...promotion, operation: "operation-0" + (winner + 1) };
+  assert.equal(await promote(completed), 2);
+  await assert.rejects(promote({ ...completed, sequence: 6 }), /selected checkpoint/);
+  await assert.rejects(promote({ ...promotion, operation: "operation-03" }), /authority already changed/);
   assert.throws(() => source.sqlite.exec("UPDATE state_versions SET serial=2"), /fenced/);
   target.sqlite.exec("UPDATE workspaces SET name='after-promotion'");
 });

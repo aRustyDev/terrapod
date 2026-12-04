@@ -17,13 +17,14 @@ function triggerName(table, operation) {
   return "recovery_fence_" + table + "_" + operation.toLowerCase();
 }
 
-export async function installFence(db, node, writable) {
+export async function installFence(db, node, writable, precedingStatements = []) {
   check(node);
   const application = await tables(db);
   if (!application.includes("workspaces") || !application.includes("state_versions")) {
     throw new Error("Unexpected recovery database");
   }
   await db.batch([
+    ...precedingStatements,
     db.prepare("CREATE TABLE recovery_gate (id INTEGER PRIMARY KEY CHECK(id=1), node TEXT NOT NULL UNIQUE, epoch INTEGER NOT NULL, writable INTEGER NOT NULL CHECK(writable IN (0,1)))"),
     prepare(db, "INSERT INTO recovery_gate VALUES (1,?,1,?)", node, +writable),
     ...application.flatMap(table => verbs.map(verb => db.prepare(
@@ -70,15 +71,15 @@ export async function promote({ authority, source, target, sourceNode, targetNod
   if (!resumed && (current?.node !== sourceNode || current.epoch !== sourceGate.epoch)) {
     throw new Error("Writer authority already changed");
   }
+  const checkpoint = await target.prepare("SELECT sequence,sealed FROM recovery_follower WHERE id=1").first();
+  if (!checkpoint || checkpoint.sealed !== 1 || checkpoint.sequence !== sequence) {
+    throw new Error("Follower is not sealed at the selected checkpoint");
+  }
   if (resumed) {
     const gate = await prepare(target, "SELECT epoch,writable FROM recovery_gate WHERE node=?", targetNode).first();
     if (gate?.epoch === current.epoch && gate.writable === 1) return current.epoch;
   }
   await assertFenced(target, targetNode);
-  const checkpoint = await target.prepare("SELECT sequence,sealed FROM recovery_follower WHERE id=1").first();
-  if (!checkpoint || checkpoint.sealed !== 1 || checkpoint.sequence !== sequence) {
-    throw new Error("Follower is not sealed at the selected checkpoint");
-  }
   await verify();
   const winner = resumed ? current : await prepare(authority,
     "UPDATE recovery_writer SET node=?,epoch=epoch+1,operation=? " +

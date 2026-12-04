@@ -1,6 +1,6 @@
 // Dedicated cold-drill control plane: fixed verbs and fixed fixture bindings only.
 import { installFence, assertFenced, closeWriter, initializeAuthority, promote } from '../fence.mjs';
-import { initializeFollower, sealFollower } from '../warm.mjs';
+import { followerInitialization } from '../warm.mjs';
 import { decryptEnvelope } from '../import.mjs';
 import { createHash } from 'node:crypto';
 const src = 'source-01', dst = 'target-01', operation = 'hosted-cold-01';
@@ -11,6 +11,25 @@ async function workspace(db, env) {
 }
 async function current(db, id) {
  return db.prepare('SELECT s.id,s.serial,s.lineage,s.sha256,s.committed_at FROM workspaces w JOIN state_versions s ON s.id=w.latest_version WHERE w.id=?').bind(id).first();
+}
+async function prepareTarget(db, env, witness) {
+ const prepared = async () => {
+  const tables = (await db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('recovery_gate','recovery_follower','recovery_replayed')").all()).results.map(row=>row.name);
+  if (!tables.length) return false;
+  if (tables.length !== 3) throw Error('Incomplete target preparation');
+  return true;
+ };
+ if (await prepared()) return;
+ await workspace(db,env);
+ try {
+  await installFence(db,dst,false,[
+   db.prepare('INSERT INTO workspace_tokens(hash,workspace_id,principal) VALUES (?,?,?)').bind(witness.token_hash,env.FIXTURE_WORKSPACE,witness.principal),
+   ...followerInitialization(db,1,{sealed:true}),
+  ]);
+ } catch (error) {
+  // A D1 response can be lost after commit, or another attempt can prepare first.
+  if (!await prepared()) throw error;
+ }
 }
 async function execute(verb,env) {
  if (verb === 'setup') {
@@ -33,13 +52,14 @@ async function execute(verb,env) {
  }
  if (verb === 'close') { await closeWriter(env.SOURCE,src); return {closed:true}; }
  if (verb === 'promote') {
-  await assertFenced(env.SOURCE,src); await workspace(env.TARGET,env);
+  await assertFenced(env.SOURCE,src);
   const witness = await env.AUTHORITY.prepare('SELECT * FROM recovery_cold_witness WHERE id=1').first();
   if (!witness || JSON.stringify(await current(env.SOURCE,env.FIXTURE_WORKSPACE)) !== witness.receipt) throw Error('Fenced source differs from captured witness');
-  await env.TARGET.prepare('INSERT INTO workspace_tokens(hash,workspace_id,principal) VALUES (?,?,?)').bind(witness.token_hash,env.FIXTURE_WORKSPACE,witness.principal).run();
-  await initializeFollower(env.TARGET,1); await sealFollower(env.TARGET,1); await installFence(env.TARGET,dst,false);
+  await prepareTarget(env.TARGET,env,witness);
   const epoch = await promote({authority:env.AUTHORITY,source:env.SOURCE,target:env.TARGET,sourceNode:src,targetNode:dst,operation,sequence:1,verify:async()=>{
    await workspace(env.TARGET,env);
+   const tokens = (await env.TARGET.prepare('SELECT hash,principal FROM workspace_tokens WHERE workspace_id=?').bind(env.FIXTURE_WORKSPACE).all()).results;
+   if (tokens.length !== 1 || tokens[0].hash !== witness.token_hash || tokens[0].principal !== witness.principal) throw Error('Target token differs from witness');
    const target = await current(env.TARGET,env.FIXTURE_WORKSPACE);
    if (!target || JSON.stringify(target) !== witness.receipt) throw Error('Target differs from source witness');
    const state = await env.TARGET.prepare('SELECT * FROM state_versions WHERE id=?').bind(target.id).first();

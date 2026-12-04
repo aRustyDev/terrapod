@@ -34,8 +34,51 @@ test('fixed warm verbs replay authenticated state and promote a fenced target',a
   await bindings.SOURCE_STATE.put(object,encryptEnvelope(bytes,key));
   src.prepare('UPDATE state_versions SET committed_at=2,upload_id=?,object_key=?,plain_size=?,sha256=? WHERE id=?').run(transfer,object,bytes.length,sha,state);
   let result=await call({verb:'replay'}); assert.equal(result.status,200); assert.equal((await result.json()).value.target.sha256,sha);
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(dst.prepare('SELECT sealed FROM recovery_follower').get().sealed,0);
+  assert.equal(dst.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='recovery_gate'").get(),undefined);
+  assert.equal((await call({verb:'replay'})).status,200);
   assert.equal((await call({verb:'close'})).status,200); bindings.SOURCE_STATE.get = async () => { throw Error('source storage unavailable'); }; assert.equal((await call({verb:'probe',side:'source'})).status,409);
-  assert.equal((await call({verb:'replay'})).status,409); assert.equal((await call({verb:'promote'})).status,200);
-  result=await call({verb:'probe',side:'target'}); assert.equal(result.status,200); assert.equal((await result.json()).value.sha256,sha);
+  assert.equal((await call({verb:'replay'})).status,409);
+  dst.prepare("UPDATE workspaces SET name='wrong-fixture'").run();
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(dst.prepare('SELECT sealed FROM recovery_follower').get().sealed,0);
+  assert.equal(dst.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='recovery_gate'").get(),undefined);
+  dst.prepare('UPDATE workspaces SET name=?').run(env.FIXTURE_NAME);
+  const getTarget = bindings.TARGET_STATE.get;
+  bindings.TARGET_STATE.get = async () => { throw Error('temporary verification failure'); };
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(dst.prepare('SELECT writable FROM recovery_gate').get().writable,0);
+  assert.equal(authority.prepare('SELECT node FROM recovery_writer').get().node,'source-01');
+  bindings.TARGET_STATE.get = getTarget;
+  const prepareTarget = bindings.TARGET.prepare;
+  bindings.TARGET.prepare = sql => sql === 'SELECT id,name,execution_mode FROM workspaces'
+   ? {all:async()=>({results:[]})} : prepareTarget(sql);
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(authority.prepare('SELECT node FROM recovery_writer').get().node,'source-01');
+  bindings.TARGET.prepare = sql => {
+   if (sql.startsWith('UPDATE recovery_gate SET writable=1')) throw Error('temporary gate failure');
+   return prepareTarget(sql);
+  };
+  assert.equal((await call({verb:'promote'})).status,409);
+  assert.equal(dst.prepare('SELECT writable FROM recovery_gate').get().writable,0);
+  assert.equal(authority.prepare('SELECT node FROM recovery_writer').get().node,'target-01');
+  bindings.TARGET.prepare = sql => {
+   const statement = prepareTarget(sql);
+   if (!sql.startsWith('UPDATE recovery_gate SET writable=1')) return statement;
+   return {bind:(...args) => {
+    const bound = statement.bind(...args);
+    return {first:async()=>{ await bound.first(); throw Error('response lost after gate opened'); }};
+   }};
+  };
+  assert.equal((await call({verb:'promote'})).status,409);
+  const openedEpoch = dst.prepare('SELECT epoch FROM recovery_gate WHERE writable=1').get().epoch;
+  bindings.TARGET.prepare = prepareTarget;
+  result=await call({verb:'promote'}); assert.equal(result.status,200);
+  const promoted=await result.json();
+  assert.equal(promoted.value.epoch,openedEpoch);
+  dst.prepare('UPDATE workspaces SET name=?').run('renamed after promotion');
+  result=await call({verb:'promote'}); assert.equal(result.status,200); assert.deepEqual(await result.json(),promoted);
+  result=await call({verb:'probe',side:'target'}); assert.equal(result.status,409);
  } finally {src.close();dst.close();authority.close();}
 });
