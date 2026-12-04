@@ -40,3 +40,16 @@ test('bridge fails closed without a valid fixture credential binding', async () 
   }), {});
   assert.equal(response.status, 503);
 });
+
+test('source read gate denies all adapter operations after close and fails closed', async () => {
+  const f=fixture(); f.env.SOURCE_READ_GATE='true'; let writable=1;
+  const original=f.env.DB.prepare;
+  f.env.DB.prepare=sql=>sql.includes('FROM recovery_gate') ? {first:async()=>({writable})} : original(sql);
+  const a=hostedBindings({origin:'https://fixture.invalid',token:'ab'.repeat(32),fetchImpl:f.fetchImpl});
+  assert.ok(await a.db.prepare('SELECT * FROM workspaces').bind().first());
+  writable=0;
+  await assert.rejects(a.db.prepare('SELECT * FROM workspaces').bind().first(),/503/);
+  await assert.rejects(a.broker.fetch('https://broker/unwrap',{body:'{}'}),/503/);
+  f.env.DB.prepare=()=>{throw Error('unavailable');};
+  await assert.rejects(a.db.prepare('SELECT * FROM workspaces').bind().first(),/503/);
+});
