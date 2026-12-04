@@ -13,9 +13,10 @@ import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 const exec=promisify(execFile), root=new URL('../',import.meta.url), secret=()=>randomBytes(32).toString('hex');
 const dir=resolve(process.argv[2]??''), host=process.env.TP_LISTENER_FIXTURE_HOST, namespace=process.env.TP_LISTENER_FIXTURE_NAMESPACE;
-assert.ok(process.argv[2] && isIP(host)===4 && host!=='0.0.0.0' && host!=='127.0.0.1' && namespace && process.env.TP_SOPS_BIN);
+assert.ok(process.argv[2] && isIP(host)===4 && host!=='0.0.0.0' && namespace && process.env.TP_SOPS_BIN);
 await chmod(dir,0o700);
-const admin=secret(), children=[]; let pool,server,stage='initialization';
+const admin=secret(), children=[];
+const openssl=process.env.TP_OPENSSL_BIN??'openssl'; let pool,server,stage='initialization';
 async function port(){const s=tcpServer();s.listen(0,'127.0.0.1');await once(s,'listening');const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function command(name,args,opts={}){try{return await exec(name,args,{...opts,timeout:120000,maxBuffer:1048576});}catch{throw Error('Fixture command failed');}}
 async function bundle(path){const r=await build({entryPoints:[new URL(path,root).pathname],bundle:true,format:'esm',target:'es2024',platform:'node',write:false,external:['cloudflare:workers']});return r.outputFiles[0].text;}
@@ -25,9 +26,9 @@ async function wait(fn,timeout=180000){const end=Date.now()+timeout;while(Date.n
 try {
  stage='certificates';
  const caKey=join(dir,'listener-ca.key'),caCert=join(dir,'listener-ca.pem'),tlsKey=join(dir,'tls.key'),tlsCert=join(dir,'tls.pem');
- await command('openssl',['genpkey','-algorithm','ED25519','-out',caKey]);
- await command('openssl',['req','-new','-x509','-key',caKey,'-out',caCert,'-days','1','-subj','/CN=fixture-listener-ca','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign']);
- await command('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-keyout',tlsKey,'-out',tlsCert,'-days','1','-subj','/CN=fixture-control','-addext',`subjectAltName=IP:${host}`]);
+ await command(openssl,['genpkey','-algorithm','ED25519','-out',caKey]);
+ await command(openssl,['req','-new','-x509','-key',caKey,'-out',caCert,'-days','1','-subj','/CN=fixture-listener-ca','-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign']);
+ await command(openssl,['req','-x509','-newkey','rsa:2048','-nodes','-keyout',tlsKey,'-out',tlsCert,'-days','1','-subj','/CN=fixture-control','-addext',`subjectAltName=IP:${host}`]);
  await chmod(caKey,0o600);await chmod(tlsKey,0o600);
  stage='services';
  const caPort=await port(),sopsPort=await port(),caBin=join(dir,'listener-ca'),sopsBin=join(dir,'sops-helper');
@@ -37,7 +38,7 @@ try {
  stage='worker';
  const [controlScript,brokerScript]=await Promise.all([bundle('src/index.ts'),bundle('src/broker.ts')]);
  const service=p=>request=>fetch(`http://127.0.0.1:${p}`+new URL(request.url).pathname,{method:'POST',body:request.body,duplex:'half'});
- pool=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',workers:[{name:'control',modules:[{type:'ESModule',path:'control.mjs',contents:controlScript}],compatibilityDate:'2026-11-18',compatibilityFlags:['nodejs_compat'],bindings:{ADMIN_TOKEN:admin,ANSIBLE_CONFIGURE_ENABLED:'true',CONFIGURE_POOL_LEASE_SECONDS:'45',GRANT_SIGNING_KEY:secret(),PUBLIC_URL:`https://${host}`,TRANSFER_URL:`https://${host}`},d1Databases:{DB:'control-db'},r2Buckets:{STATE:'state',STAGING:'staging',ARTIFACTS:'artifacts',SECRET_DOCS:'secret-docs'},serviceBindings:{BROKER:'broker',LISTENER_CA:service(caPort)},durableObjects:{STATE_EVENTS:{className:'StateEvents',useSQLite:true},WORKSPACE_LISTS:{className:'WorkspaceLists',useSQLite:true}},queueProducers:{OUTBOX:'state-outbox'},queueConsumers:{'state-outbox':{maxBatchTimeout:0}}},{name:'broker',modules:[{type:'ESModule',path:'broker.mjs',contents:brokerScript}],compatibilityDate:'2026-11-18',compatibilityFlags:['nodejs_compat'],bindings:{ENCRYPTION_ROOT:secret()},serviceBindings:{SOPS_NATIVE:service(sopsPort)}}]}));
+ pool=new Miniflare(convertV4MiniflareOptions({host:'127.0.0.1',workers:[{name:'control',modules:[{type:'ESModule',path:'control.mjs',contents:controlScript}],compatibilityDate:'2026-11-18',compatibilityFlags:['nodejs_compat'],bindings:{ADMIN_TOKEN:admin,RUNNER_TOKEN:secret(),ANSIBLE_CONFIGURE_ENABLED:'true',CONFIGURE_POOL_LEASE_SECONDS:'45',GRANT_SIGNING_KEY:secret(),PUBLIC_URL:`https://${host}`,TRANSFER_URL:`https://${host}`},d1Databases:{DB:'control-db'},r2Buckets:{STATE:'state',STAGING:'staging',ARTIFACTS:'artifacts',SECRET_DOCS:'secret-docs'},serviceBindings:{BROKER:'broker',LISTENER_CA:service(caPort)},durableObjects:{STATE_EVENTS:{className:'StateEvents',useSQLite:true},WORKSPACE_LISTS:{className:'WorkspaceLists',useSQLite:true}},queueProducers:{OUTBOX:'state-outbox'},queueConsumers:{'state-outbox':{maxBatchTimeout:0}}},{name:'broker',modules:[{type:'ESModule',path:'broker.mjs',contents:brokerScript}],compatibilityDate:'2026-11-18',compatibilityFlags:['nodejs_compat'],bindings:{ENCRYPTION_ROOT:secret()},serviceBindings:{SOPS_NATIVE:service(sopsPort)}}]}));
  const origin=(await pool.ready).origin, db=await pool.getD1Database('DB');
  stage='migrations';
  for(const file of (await readdir(new URL('migrations/',root))).filter(x=>/^\d+.*\.sql$/.test(x)).sort()){const sql=await readFile(new URL('migrations/'+file,root),'utf8');for(const part of sql.replace(/^--.*$/gm,'').trim().split(/\n(?=CREATE|ALTER|DROP)/))if(part.trim())await db.prepare(part.trim()).run();}
@@ -60,7 +61,7 @@ try {
  async function setup(purpose){
   const ws=(await api(origin,'/api/tfe/v2/organizations/default/workspaces',201,{data:{attributes:{name:'configure-'+secret().slice(0,12),'execution-mode':'remote'}}})).data;
   const version=(await api(origin,`/api/v1/workspaces/${ws.id}/secret-versions`,201,{name:'fixture',delivery:'configure-credentials',document:encrypted})).data;
-  const playbook=`- hosts: localhost\n  gather_facts: false\n  tasks:\n    - ansible.builtin.assert:\n        that: \"(ansible_password | hash('sha256')) == '${createHash('sha256').update(canary).digest('hex')}'\"\n      no_log: true\n`+(purpose==='positive'?'':`    - ansible.builtin.wait_for:\n        timeout: 90\n`);
+  const playbook=`- hosts: localhost\n  gather_facts: false\n  tasks:\n    - ansible.builtin.assert:\n        that: \"(ansible_password | hash('sha256')) == '${createHash('sha256').update(canary).digest('hex')}'\"\n      no_log: true\n`+(purpose==='positive'?`    - ansible.builtin.debug:\n        msg: '{{ ansible_password }}'\n`:`    - ansible.builtin.wait_for:\n        timeout: 90\n`);
   const inventory={all:{hosts:{localhost:{ansible_connection:'local',ansible_password:'${terrapod:fixture.password}'}}}};
   const run=(await api(origin,`/api/v1/workspaces/${ws.id}/configure-runs`,201,{'secret-version':version.id,playbook,inventory,execution:'private','agent-pool-id':listenerPool.id})).data;
   return {ws:ws.id,version:version.id,run:run.id,alias:'run-'+run.id.slice(4)};
@@ -73,7 +74,12 @@ try {
  stage='positive';
  const positive=await setup('positive');
  const jobRecord=await wait(()=>job(positive));
- const complete=await wait(async()=>{const r=await row(positive);return r?.status==='succeeded'&&r;},300000);
+ const complete=await wait(async()=>{const r=await row(positive);if(r?.status==='failed')throw Error('Configure job failed');return r?.status==='succeeded'&&r.job_name&&r;},180000);
+ assert.equal(complete.listener_id,identity.listener_id,'D1 listener identity mismatch');
+ assert.equal(complete.listener_pool_id,listenerPool.id,'D1 listener pool mismatch');
+ assert.equal(complete.job_name,jobRecord.metadata.name,'D1 job identity mismatch');
+ const podSucceeded=await wait(async()=>((await job(positive))?.status?.succeeded??0)===1);
+ assert.ok(podSucceeded,'Kubernetes Job did not complete');
  const records=await audit(positive), version=await db.prepare('SELECT ciphertext_sha256 FROM secret_versions WHERE id=?').bind(positive.version).first();
  assert.equal(records.length,1);assert.equal(version.ciphertext_sha256,createHash('sha256').update(encrypted).digest('hex'),'Ciphertext digest mismatch');const record=records[0];
  for(const [key,expected] of Object.entries({workspace_id:positive.ws,run_id:positive.run,phase:'configure',attempt_nonce:complete.lease_nonce,fence:complete.fence,secret_version:positive.version,delivery:'configure-credentials',ciphertext_sha256:version.ciphertext_sha256}))assert.equal(record[key],expected,'Delivery identity mismatch');
@@ -87,6 +93,13 @@ try {
   for(const route of ['config','secrets','liveness','complete'])assert.ok([401,403].includes(await probe(x,token,route)),'Inactive lease accepted');
   assert.equal((await audit(x)).length,before,'Inactive delivery recorded');
  }
- await writeFile(join(dir,'result.json'),JSON.stringify({status:'passed',pool:listenerPool.id,listener:identity.listener_id,run:positive.run}),{mode:0o600,flag:'wx'});
+ stage='logs';
+ const listenerLog=(await command('kubectl',['-n',namespace,'logs','deployment/terrapod-listener'])).stdout;
+ const jobLog=(await command('kubectl',['-n',namespace,'logs','job/'+jobRecord.metadata.name,'-c','runner'])).stdout;
+ assert.ok(listenerLog.includes(jobRecord.metadata.name),'Listener logs do not identify the job');
+ assert.ok(![listenerLog,jobLog,JSON.stringify(records)].some(data=>data.includes(canary)),'Fixture canary in logs or audit');
+ const receipt={status:'passed',pool:listenerPool.id,listener:identity.listener_id,run:positive.run,job:jobRecord.metadata.name,
+  secretVersion:positive.version,phase:'configure',deliveries:records.length,cancelledDenied:true,expiredDenied:true,canaryMatches:0};
+ await writeFile(join(dir,'result.json'),JSON.stringify(receipt),{mode:0o600,flag:'wx'});
 } catch {await writeFile(join(dir,'result.json'),JSON.stringify({status:'failed',stage}),{mode:0o600}).catch(()=>{});process.exitCode=1;}
 finally {if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}for(const child of children)child.kill();await pool?.dispose();}

@@ -15,7 +15,7 @@ TP_LISTENER_FIXTURE_HOST="$gateway" TP_LISTENER_FIXTURE_NAMESPACE=terrapod-phase
 fixture_pid=$!
 for _ in $(seq 1 120); do
   [[ -s "$fixture_dir/ready.json" ]] && break
-  kill -0 "$fixture_pid" 2>/dev/null || { echo 'Local fixture stopped before readiness' >&2; exit 1; }
+  kill -0 "$fixture_pid" 2>/dev/null || { if [[ -s "$fixture_dir/result.json" ]]; then node -e 'console.error("Listener configure fixture failed at " + require(process.argv[1]).stage)' "$fixture_dir/result.json"; else echo 'Local fixture stopped before readiness' >&2; fi; exit 1; }
   sleep 1
 done
 test -s "$fixture_dir/ready.json"
@@ -75,4 +75,4 @@ for _ in $(seq 1 300); do
   sleep 1
 done
 test -s "$fixture_dir/result.json"
-node -e 'const r=require(process.argv[1]); if(r.status!=="passed") process.exit(1); console.log("Local listener configure fixture passed")' "$fixture_dir/result.json"
+node -e 'const r=require(process.argv[1]); if(r.status!=="passed") {console.error("Listener configure fixture failed at " + r.stage); process.exit(1);} console.log(JSON.stringify(r));' "$fixture_dir/result.json"

@@ -6,8 +6,9 @@ import { build } from 'esbuild';
 const bundle = await build({stdin:{resolveDir:'src',contents:`
   export {configureRoutes,reconcileConfigure} from './configure-runs.ts';
   export {claimListenerConfigure,configureJobName,configureListenerRun} from './configure-listener.ts';
+  export {updateWorkspacePools} from './workspace-pools.ts';
 `},bundle:true,platform:'node',format:'esm',write:false});
-const {configureRoutes,reconcileConfigure,claimListenerConfigure,configureJobName,configureListenerRun} = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const {configureRoutes,reconcileConfigure,claimListenerConfigure,configureJobName,configureListenerRun,updateWorkspacePools} = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 function setup() {
  const db = new DatabaseSync(':memory:');
  db.exec(`CREATE TABLE workspaces(id TEXT PRIMARY KEY,name TEXT,deleted_at INTEGER,lock_owner TEXT,fence INTEGER,state_diverged INTEGER); CREATE TABLE secret_versions(id TEXT PRIMARY KEY,workspace_id TEXT,delivery TEXT,ciphertext_sha256 TEXT); CREATE TABLE secret_delivery_audit(workspace_id,run_id,phase,attempt_nonce,fence,secret_version,delivery,ciphertext_sha256,accessed_at); INSERT INTO workspaces VALUES ('ws','workspace',NULL,NULL,0,0); INSERT INTO secret_versions VALUES ('sec','ws','configure-credentials',NULL);`);
@@ -73,6 +74,7 @@ test('pinned listener receives only a scoped configure-phase lease for its pool'
   const listener = { id: 'listener-primary', namespace: 'isolated', fingerprint: 'fixture-cert', pool };
   db.prepare("INSERT INTO listener_pools VALUES (?), (?)").run(pool, other);
   db.prepare("INSERT INTO configure_listener_pools VALUES (?)").run(pool);
+  await assert.rejects(updateWorkspacePools(env, undefined, 'ws', 'fixture', [pool]), e=>e.status===422);
   db.prepare("INSERT INTO private_listeners VALUES (?, 0, ?, unixepoch()+60)").run(listener.id, listener.fingerprint);
   db.prepare("INSERT INTO listener_names VALUES (?, ?)").run(listener.id, pool);
 
