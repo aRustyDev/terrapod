@@ -112,6 +112,15 @@ async function observe(which, dir, cases) {
   let f;
   try {
     f = await fixture(which, dir);
+    const image = process.env.TERRAPOD_TOFU_IMAGE;
+    if (image && cases.some(c => c.id === 'opentofu.discovery-init')) {
+      const { addTofuDockerInit } = await import('./tofu-fixture.mjs');
+      try {
+        f = await addTofuDockerInit(f, { image });
+      } catch {
+        console.error('OpenTofu TLS fixture unavailable. Continuing other cases.');
+      }
+    }
     const observations = [];
     for (const c of cases) {
       if (c.requires?.some(key => !f.capabilities?.[key])) {
@@ -170,8 +179,9 @@ async function main() {
     console.log(JSON.stringify(inventory, null, 2)); return;
   }
   if (command === 'capture') {
-    if (!options['source-dir'] || !options.out) throw new Error('capture requires --source-dir and --out');
-    const payload = await observe('upstream', options['source-dir'], cases);
+    const source = options['source-dir'], candidate = options['candidate-dir'];
+    if (Boolean(source) === Boolean(candidate) || !options.out) throw new Error('capture requires one fixture directory and --out');
+    const payload = await observe(source ? 'upstream' : 'target', source ?? candidate, cases);
     await writeFile(options.out, JSON.stringify({ ...payload, integrity: digest(payload) }, null, 2) + '\n'); return;
   }
   if (command === 'compare') {
@@ -207,4 +217,11 @@ async function main() {
   }
   throw new Error('use inventory, capture, or compare');
 }
-main().catch(() => { console.error('BLOCKED: invalid input, fixture, or source capture; no conformance verdict produced'); process.exitCode = 2; });
+main().catch(error => {
+  const storageExhausted = [error?.message, error?.stderr, error?.cause?.stderr]
+    .some(text => typeof text === 'string' && /no space left on device/i.test(text));
+  console.error(storageExhausted
+    ? 'BLOCKED: fixture storage exhausted; no conformance verdict produced'
+    : 'BLOCKED: invalid input, fixture, or source capture; no conformance verdict produced');
+  process.exitCode = 2;
+});

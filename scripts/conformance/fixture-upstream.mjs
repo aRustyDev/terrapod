@@ -67,7 +67,7 @@ export async function startUpstream({ sourceDir }) {
       if (Date.now() > deadline) throw new Error('Upstream API did not become healthy');
       await new Promise(r => setTimeout(r, 500));
     }
-    return { origin, adminToken, fingerprint: SHA, capabilities: { discovery: true, workspaces: true }, close };
+    return { origin, adminToken, fingerprint: SHA, capabilities: { discovery: true, workspaces: true, 'listener-join-heartbeat': true }, close };
   } catch (error) {
     try { await close(); } catch {}
     throw error;

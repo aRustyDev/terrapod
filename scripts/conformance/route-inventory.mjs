@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -24,6 +25,7 @@ async function walk(root) {
 }
 export async function routeInventory(sourceDir) {
  const sourceCommit = (await run('git', ['-C', sourceDir, 'rev-parse', 'HEAD'])).stdout.trim();
+ if (sourceCommit !== '9f90abaad84d50556ee3bcd705eb9569439b5f35') throw new Error('inventory requires pinned source');
  const snapshot = 'services/tests/api/api_route_contract.json';
  const wire = 'services/tests/api/api_wire_contract.json';
  const docs = 'docs/tfe-cli-surface.md';
@@ -57,7 +59,24 @@ export async function routeInventory(sourceDir) {
    }
   }
  }
+ const links = [
+  ['GET', '/api/tfe/v2/workspaces/{}', 'workspace.alias-by-id'],
+  ['GET', '/api/v2/organizations/default/workspaces/{}', 'workspace.legacy-api-alias'],
+  ['GET', '/api/tfe/v2/organizations/default/workspaces', 'workspace.pagination'],
+  ['POST', '/api/tfe/v2/organizations/default/workspaces', 'workspace.malformed-create'],
+  ['GET', '/api/tfe/v2/organizations/default/workspaces/{}', 'workspace.missing-read'],
+  ['POST', '/api/tfe/v2/workspaces/{}/actions/lock', 'workspace.lock-unlock'],
+  ['POST', '/api/tfe/v2/workspaces/{}/actions/unlock', 'workspace.lock-unlock'],
+  ['GET', '/api/terrapod/v1/workspaces/{}/runs/events', 'bff.sse'],
+  ['POST', '/api/terrapod/v1/agent-pools/{}/tokens', 'listener.join-token'],
+  ['POST', '/api/terrapod/v1/agent-pools/join', 'listener.join-heartbeat'],
+  ['POST', '/api/terrapod/v1/listeners/{}/heartbeat', 'listener.join-heartbeat'],
+  ['POST', '/api/tfe/v2/runs/{}/actions/cancel', 'run.configured-cancellation'],
+ ];
  for (const r of routes) {
+  const path = r.path.replace(/\{[^}]+\}/g, '{}');
+  for (const [method, route, id] of links) if (r.method === method && path === route) r.caseIds.push(id);
+  r.id = 'route-' + createHash('sha256').update([r.method,r.path,r.query ?? ''].join(' ')).digest('hex').slice(0,12);
   if (r.method === 'GET' && r.path === '/.well-known/terraform.json') r.caseIds.push('discovery.get');
   if (r.method === 'GET' && r.path === '/api/tfe/v2/organizations/default/workspaces/{workspace_name}') r.caseIds.push('workspace.authenticated-read');
   if (r.method === 'GET' && r.path === '/api/tfe/v2/organizations/default/workspaces') r.caseIds.push('workspace.anonymous-read');

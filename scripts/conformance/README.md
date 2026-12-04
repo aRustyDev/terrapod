@@ -19,3 +19,13 @@ Captures contain the source revision and allowlisted response projections. Repor
 ## Case contract
 
 Give each case a stable ID and link the registered methods and paths in the inventory. Both fixtures run the same case. Observe HTTP statuses and attributes that matter to callers. Compare dynamic values through their relationships to the request or a previous response. Restrict textual values to a documented enum and supply an upstream invariant before accepting a paired result. Inventory associations derived from the pinned client code are path matches. Review unresolved UI references before claiming route coverage.
+
+## Optional client fixtures
+
+For the pinned WebUI proxy cases, set `TERRAPOD_BFF_SOURCE_DIR` to the clean beta.7 checkout for both capture and compare. These cases invoke the pinned proxy function directly. They check forwarding and SSE keepalives through that function.
+
+Set `TERRAPOD_FIXTURE_LISTENER_CA=1` for the local candidate listener join and heartbeat cases. This builds the candidate Go CA and creates a disposable signer and certificate. The source fixture has its own CA. Job execution and interruption recovery require a separate disposable Linux pool.
+
+To include stock OpenTofu 1.12.4 discovery and init, pre-download the official `ghcr.io/opentofu/opentofu` image by verified digest. Set `TERRAPOD_TOFU_IMAGE` to its immutable reference for both commands. The fixture creates an isolated TLS bridge and a workspace. See [OpenTofu client adapter](TOFU-ADAPTER.md).
+
+Set `TERRAPOD_OPENSSL_BIN` to a compatible OpenSSL executable when the system `openssl` lacks Ed25519 or certificate extensions.
