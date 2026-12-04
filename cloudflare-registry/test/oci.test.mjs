@@ -15,7 +15,7 @@ const tokenHash = createHash('sha256').update('secret').digest('hex');
 const otherHash = createHash('sha256').update('other').digest('hex');
 const mf = new Miniflare(convertV4MiniflareOptions({ modules:[{type:'ESModule',path:'oci.mjs',contents:await readFile(join(dir,'worker.js'),'utf8')}], compatibilityDate:'2026-11-25', compatibilityFlags:['nodejs_compat'], d1Databases:{DB:'oci-test'}, r2Buckets:{ARTIFACTS:'oci-artifacts',STAGING:'oci-staging'}, bindings:{AUTH_TOKENS:JSON.stringify({[tokenHash]:{id:'tester',role:'write'},[otherHash]:{id:'other',role:'write'}}),GRANT_KEY:'a'.repeat(64)} }));
 const db = await mf.getD1Database('DB');
-const migration = (await Promise.all(['0020_oci.sql','0021_oci_mirrors.sql'].map(name => readFile(join(root,'migrations',name),'utf8')))).join('\n');
+const migration = (await Promise.all(['0020_oci.sql','0021_oci_mirrors.sql','0022_oci_tag_refresh.sql'].map(name => readFile(join(root,'migrations',name),'utf8')))).join('\n');
 for (const statement of migration.split(';').map(s => s.trim()).filter(Boolean)) await db.prepare(statement).run();
 after(async () => { await mf.dispose(); await rm(dir,{recursive:true,force:true}); });
 const digest = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex');

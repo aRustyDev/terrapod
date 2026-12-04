@@ -49,3 +49,28 @@ test('sealed miss never calls upstream; corrupt blobs and redirects are not admi
     } finally { await f.mf.dispose(); }
   }
 });
+
+test('mutable tags resolve verified images and retain cached content during upstream failure', async t => {
+  const layer2 = Buffer.from('new layer');
+  const manifest2 = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:media,config:descriptor(config),layers:[descriptor(layer2)]}));
+  let current = manifest, failUpstream = false, calls = 0;
+  const upstream = req => {
+    calls++; const part = new URL(req.url).pathname.split('/').at(-1);
+    if (failUpstream) return new Response('offline',{status:503});
+    if (part === 'latest') return new Response(current,{headers:{'content-type':media,'docker-content-digest':digest(current)}});
+    if (part === digest(manifest)) return new Response(manifest,{headers:{'content-type':media}});
+    if (part === digest(manifest2)) return new Response(manifest2,{headers:{'content-type':media}});
+    if (part === digest(config)) return new Response(config);
+    if (part === digest(layer)) return new Response(layer);
+    if (part === digest(layer2)) return new Response(layer2);
+    return new Response('missing',{status:404});
+  };
+  const {mf,db} = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:upstream}});
+  t.after(() => mf.dispose());
+  const pull = () => mf.dispatchFetch('https://test/v2/registry.example/team/image/manifests/latest',{headers:authorization('reader')});
+  let result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest));
+  current = manifest2; result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest2));
+  failUpstream = true; result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest2));
+  assert.equal((await db.prepare('SELECT digest FROM oci_tags WHERE repository=? AND tag=?').bind('registry.example/team/image','latest').first()).digest,digest(manifest2));
+  assert.ok(calls >= 8);
+});

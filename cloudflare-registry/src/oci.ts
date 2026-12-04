@@ -211,6 +211,33 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string): P
   }
 }
 
+// A refresh token fences concurrent tag lookups: an earlier response cannot
+// replace a tag after a later lookup has started.
+async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<void> {
+  if (sealed(env)) return;
+  const origin = mirrorOrigin(env, name);
+  if (!origin) return;
+  const previous = await first(env, 'SELECT digest FROM oci_tags WHERE repository=? AND tag=?', name, tag);
+  const token = crypto.randomUUID();
+  await env.DB.prepare('INSERT INTO oci_mirror_tag_refreshes(repository,tag,token) VALUES(?,?,?) ON CONFLICT(repository,tag) DO UPDATE SET token=excluded.token').bind(name,tag,token).run();
+  const key = `oci/tag-checks/${crypto.randomUUID()}`;
+  try {
+    const repo = name.split('/').slice(1).join('/');
+    const remote = await upstreamFetch(env, new URL(`/v2/${repo}/manifests/${tag}`, origin), {headers:{Accept:'application/vnd.oci.image.manifest.v1+json'}});
+    if (remote.status !== 200 || (remote.headers.get('content-type') || '').split(';',1)[0].trim() !== 'application/vnd.oci.image.manifest.v1+json') fail(400,'UNSUPPORTED','upstream tag unavailable or unsupported');
+    const staged = await stageBody(remote.body, env.STAGING, key, {maxBytes:MAX_MANIFEST});
+    const digest = `sha256:${staged.sha256}`;
+    const advertised = remote.headers.get('docker-content-digest');
+    if (advertised && advertised !== digest) fail(400,'DIGEST_INVALID','upstream tag digest does not match its body');
+    const present = await first(env,'SELECT digest FROM oci_manifests WHERE repository=? AND digest=?',name,digest);
+    if (!present) await mirrorManifest(env,name,digest);
+    await env.DB.prepare("INSERT INTO oci_tags(repository,tag,digest) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM oci_manifests WHERE repository=? AND digest=?) AND EXISTS (SELECT 1 FROM oci_mirror_tag_refreshes WHERE repository=? AND tag=? AND token=?) ON CONFLICT(repository,tag) DO UPDATE SET digest=excluded.digest").bind(name,tag,digest,name,digest,name,tag,token).run();
+  } catch (e) {
+    // A known tag remains useful during upstream failures or failed verification.
+    if (!previous) throw e;
+  } finally { await env.STAGING.delete(key).catch(() => {}); }
+}
+
 export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Response | null> {
   const url = new URL(request.url); const path = url.pathname;
   if (path !== '/v2/' && !path.startsWith('/v2/')) return null;
@@ -241,9 +268,11 @@ export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Res
       const ref = action.slice(10);
       if (digestRE.test(ref) && (!repository || !(await first(env, 'SELECT digest FROM oci_manifests WHERE repository=? AND digest=?', name, ref)))) {
         await mirrorManifest(env, name, ref);
-        repository = await first(env, 'SELECT * FROM oci_repositories WHERE name=?', name);
-        mirror = repository ? await first(env, 'SELECT * FROM oci_mirrors WHERE repository=?', name) : null;
+      } else if (tagRE.test(ref)) {
+        await mirrorTag(env, name, ref);
       }
+      repository = await first(env, 'SELECT * FROM oci_repositories WHERE name=?', name);
+      mirror = repository ? await first(env, 'SELECT * FROM oci_mirrors WHERE repository=?', name) : null;
     }
     if (!repository && !action.startsWith('referrers/')) fail(404, 'NAME_UNKNOWN', 'repository name not known to registry');
     if (method === 'POST' && action === 'blobs/uploads/') {
