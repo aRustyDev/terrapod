@@ -134,8 +134,14 @@ before(async () => {
         ...(["GET", "HEAD"].includes(req.method) ? {} : { body: Readable.toWeb(req), duplex: "half" }),
         redirect: "manual",
       });
-      if (process.env.TP_TRACE_REMOTE) console.log("fixture request", req.method, req.url.split("?")[0].replace(/~[^/]+/g, "~[redacted]"),
-        [...new URL(req.url, "http://fixture").searchParams.keys()], upstream.status);
+      if (process.env.TP_TRACE_REMOTE) {
+        const url = new URL(req.url, "http://fixture");
+        console.log(JSON.stringify({
+          event: "fixture-request", method: req.method,
+          path: url.pathname.replace(/~[^/]+/g, "~[redacted]"),
+          queryParameters: [...url.searchParams.keys()], status: upstream.status,
+        }));
+      }
       if (fault === "after") {
         await upstream.arrayBuffer();
         res.writeHead(503).end();
@@ -1118,7 +1124,6 @@ async function exerciseStockClient(binary, name) {
     'host "terrapod.example" {',
     '  services = { "tfe.v2" = "' + control + api + '/" }',
     "}",
-    'credentials "terrapod.example" { token = "' + token + '" }',
   ].join("\n"));
   await writeFile(join(dir, "main.tf"), [
     "terraform {",
@@ -1131,7 +1136,7 @@ async function exerciseStockClient(binary, name) {
     'resource "terraform_data" "example" { input = "from-stock-tofu" }',
   ].join("\n"));
   const opts = {
-    cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" },
+    cwd: dir, env: { ...process.env, TF_CLI_CONFIG_FILE: config, TF_TOKEN_terrapod_example: token, TF_IN_AUTOMATION: "1", CHECKPOINT_DISABLE: "1" },
     timeout: 30_000,
   };
   await run(binary, ["init", "-no-color", "-input=false"], opts);

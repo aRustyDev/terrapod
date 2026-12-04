@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
+import { constants, createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -140,12 +140,12 @@ async function settleApplied(path, token, receipt) {
   if ((await complete.json()).data.attributes.status !== "applied") throw new Error("Run did not settle as applied");
 }
 
-async function stateFingerprints(path) {
+async function stateFingerprints(source) {
   const bytesDigest = createHash("sha256");
   const contentDigest = createHash("sha256");
   let quoted = false;
   let escaped = false;
-  for await (const bytes of createReadStream(path)) {
+  for await (const bytes of source) {
     bytesDigest.update(bytes);
     const compact = Buffer.allocUnsafe(bytes.length);
     let length = 0;
@@ -171,7 +171,7 @@ async function perform(lease, directory, log) {
   let baseline;
   if (lease.hasState) {
     await writeArtifact(await request(path + "state", lease.token), statePath);
-    if (lease.phase === "apply") baseline = await stateFingerprints(statePath);
+    if (lease.phase === "apply") baseline = await stateFingerprints(createReadStream(statePath));
   }
   await initializeConfiguration(directory, () => execute(directory, ["init", "-no-color", "-input=false"], lease, {}, log));
   const planFile = join(directory, "approved.tfplan");
@@ -210,23 +210,42 @@ async function perform(lease, directory, log) {
   // Preserve resulting state even if the optional log upload fails.
   await publishLog(path, lease.token, log).catch(() => console.error("Run log upload failed"));
 
-  if ((await stat(statePath)).size > 256 * 1024 * 1024) throw new Error("State exceeds TerraPod's 256 MiB upload limit");
-  if (baseline && (await stateFingerprints(statePath)).content === baseline.content) {
+  const handle = await open(statePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    await publishAppliedState(lease, path, handle, baseline);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function publishAppliedState(lease, path, handle, baseline) {
+  const metadata = await handle.stat();
+  if (!metadata.isFile() || metadata.size === 0 || metadata.size > 256 * 1024 * 1024) {
+    throw new Error("Expected a regular nonempty state file within TerraPod's 256 MiB upload limit");
+  }
+  const size = metadata.size;
+  const stream = () => handle.createReadStream({ start: 0, end: size - 1, autoClose: false });
+  if (baseline && (await stateFingerprints(stream())).content === baseline.content) {
     if (!lease.stateGateway) throw new Error("The trusted state comparison gateway is not configured");
     const gateway = new URL(lease.stateGateway);
     if (gateway.protocol !== "https:" && !(allowLocal && gateway.protocol === "http:" && gateway.hostname === "127.0.0.1")) {
       throw new Error("Insecure state comparison gateway");
     }
     const proof = await fetch(new URL("/api/v1/runs/" + lease.id + "/artifacts/state", gateway), {
-      method: "PUT", headers: { authorization: "Bearer " + lease.token, "content-length": String((await stat(statePath)).size) },
-      body: createReadStream(statePath), duplex: "half", redirect: "error",
+      method: "PUT", headers: { authorization: "Bearer " + lease.token, "content-length": String(size) },
+      body: stream(), duplex: "half", redirect: "error",
     });
     await expected(proof, 200, "Verify unchanged state");
     await proof.body?.cancel();
     await settleApplied(path, lease.token, { outcome: "unchanged", "state-sha256": baseline.raw });
     return;
   }
-  const state = await readFile(statePath);
+  const state = Buffer.allocUnsafe(size);
+  for (let offset = 0; offset < size;) {
+    const { bytesRead } = await handle.read(state, offset, size - offset, offset);
+    if (bytesRead === 0) throw new Error("State file was truncated during publication");
+    offset += bytesRead;
+  }
   const { serial, lineage } = JSON.parse(state);
   const md5 = createHash("md5").update(state).digest("hex");
   const reserved = await request("/api/tfe/v2/workspaces/" + lease.workspace + "/state-versions", lease.token, {
@@ -238,6 +257,11 @@ async function perform(lease, directory, log) {
   const uploadURL = new URL(version.attributes["hosted-state-upload-url"]);
   if (uploadURL.protocol !== "https:" && !(allowLocal && uploadURL.protocol === "http:" && uploadURL.hostname === "127.0.0.1")) {
     throw new Error("Insecure transfer origin");
+  }
+  const trustedOrigin = new URL(lease.stateUploadOrigin ?? lease.stateGateway ?? control).origin;
+  if (uploadURL.origin !== trustedOrigin || uploadURL.username || uploadURL.password || uploadURL.hash ||
+      !/^\/api\/tfe\/v2\/state-versions\/sv-[a-f0-9-]{36}\/content$/.test(uploadURL.pathname)) {
+    throw new Error("Unexpected state transfer destination");
   }
   let transfer;
   for (let attempt = 0; attempt < 6; attempt++) {

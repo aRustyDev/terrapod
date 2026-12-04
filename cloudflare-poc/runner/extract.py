@@ -1,7 +1,6 @@
 """Extract a Terraform configuration archive without escaping the work directory."""
 import os
 import shutil
-import stat
 import sys
 import tarfile
 from pathlib import Path, PurePosixPath
