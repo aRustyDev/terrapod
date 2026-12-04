@@ -70,7 +70,11 @@ function isUpstreamProviderFailure(res: Response): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+interface ApiFetchOptions {
+  signOutOnUnauthorized?: boolean
+}
+
+export async function apiFetch(path: string, init?: RequestInit, options?: ApiFetchOptions): Promise<Response> {
   const auth = getAuthState()
   const headers = new Headers(init?.headers)
 
@@ -112,7 +116,7 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
   }
 
-  if (res.status === 401) {
+  if (res.status === 401 && options?.signOutOnUnauthorized !== false) {
     clearAuth()
     if (typeof window !== 'undefined') {
       window.location.href = loginRedirectUrl()
@@ -147,12 +151,12 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
  * `path` may already carry a query string (e.g. a search filter); the page
  * params are appended with the correct separator.
  */
-export async function fetchAllPages<T = unknown>(path: string, pageSize = 100): Promise<T[]> {
+export async function fetchAllPages<T = unknown>(path: string, pageSize = 100, options?: ApiFetchOptions): Promise<T[]> {
   const sep = path.includes('?') ? '&' : '?'
   const all: T[] = []
   for (let page = 1; ; page++) {
     const url = `${path}${sep}page[size]=${pageSize}&page[number]=${page}`
-    const res = await apiFetch(url)
+    const res = await apiFetch(url, undefined, options)
     if (!res.ok) {
       throw new Error(await parseApiError(res, 'Failed to load list'))
     }

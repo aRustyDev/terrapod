@@ -154,7 +154,16 @@ function isClientAbort(err: unknown): boolean {
  */
 export async function proxy(request: Request, stripPrefix?: string): Promise<Response> {
   const incoming = new URL(request.url)
-  const target = new URL(apiBase())
+  const ansible = incoming.pathname.startsWith('/api/v1/ansible/')
+  // Browser fetch metadata reflects the public origin even when Next normalizes its request URL.
+  const fetchSite = request.headers.get('sec-fetch-site')
+  const origin = request.headers.get('origin')
+  const crossSite = fetchSite && !['same-origin', 'none'].includes(fetchSite)
+  const mismatchedOrigin = fetchSite !== 'same-origin' && origin && origin !== incoming.origin
+  if (ansible && (crossSite || mismatchedOrigin)) {
+    return new Response('Forbidden', { status: 403 })
+  }
+  const target = new URL(ansible ? (process.env.ANSIBLE_API_URL || apiBase()) : apiBase())
   target.pathname =
     stripPrefix && incoming.pathname.startsWith(stripPrefix)
       ? incoming.pathname.slice(stripPrefix.length) || '/'
