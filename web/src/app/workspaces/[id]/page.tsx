@@ -47,6 +47,7 @@ import { CostPanel } from '@/components/cost-panel'
 import { ResourceAccessPanel } from '@/components/resource-access-panel'
 import { ArchitectureCritiquePanel } from '@/components/architecture-critique-panel'
 import { StackOutputsPanel } from '@/components/stack-outputs-panel'
+import { AnsiblePanel, useAnsiblePermissions } from '@/components/ansible-panel'
 import { InventoryPanel, useInventoryPresence } from '@/components/inventory-panel'
 import { getAuthState, isAdmin } from '@/lib/auth'
 import { useConfirm } from '@/lib/use-confirm'
@@ -407,9 +408,9 @@ const ALL_TRIGGERS = [
 const ALL_STAGES = ['pre_plan', 'post_plan', 'pre_apply'] as const
 const ALL_ENFORCEMENT_LEVELS = ['mandatory', 'advisory'] as const
 
-type Tab = 'configuration' | 'variables' | 'runs' | 'state' | 'state-graph' | 'cost' | 'architecture' | 'versions' | 'notifications' | 'run-tasks' | 'run-triggers' | 'inventory' | 'sharing' | 'access'
+type Tab = 'ansible' | 'configuration' | 'variables' | 'runs' | 'state' | 'state-graph' | 'cost' | 'architecture' | 'versions' | 'notifications' | 'run-tasks' | 'run-triggers' | 'inventory' | 'sharing' | 'access'
 
-const VALID_TABS: Set<string> = new Set(['configuration', 'variables', 'runs', 'state', 'state-graph', 'cost', 'architecture', 'versions', 'notifications', 'run-tasks', 'run-triggers', 'inventory', 'sharing', 'access'])
+const VALID_TABS: Set<string> = new Set(['ansible', 'configuration', 'variables', 'runs', 'state', 'state-graph', 'cost', 'architecture', 'versions', 'notifications', 'run-tasks', 'run-triggers', 'inventory', 'sharing', 'access'])
 
 // Views that read TERRAFORM state specifically, so they have nothing to show on
 // a Pulumi workspace and 404 if asked (#1568). Their tabs are absent there
@@ -541,9 +542,11 @@ function WorkspaceDetailContent() {
   // but the page shows a spinner until the workspace resolves, so the fallback
   // only bites once the probe has had its chance.
   const hasInventory = useInventoryPresence(workspaceId)
+  const ansiblePermissions = useAnsiblePermissions(workspaceId)
   const activeTab: Tab =
     (isPulumi && TERRAFORM_ONLY_TABS.has(requestedTab)) ||
-    (requestedTab === 'inventory' && !hasInventory)
+    (requestedTab === 'inventory' && !hasInventory) ||
+    (requestedTab === 'ansible' && !ansiblePermissions)
       ? 'configuration'
       : requestedTab
 
@@ -2567,6 +2570,7 @@ function WorkspaceDetailContent() {
     // group with no members is dropped from the strip entirely — the same
     // mechanism Insights uses on a Pulumi workspace (#1967, #1968).
     { key: 'inventory', label: t('tabs.inventory'), members: inventoryMembers },
+    { key: 'ansible', label: 'Ansible', members: ansiblePermissions ? ['ansible'] : [] },
     { key: 'sharing', label: t('tabs.sharing'), members: ['sharing'] },
     { key: 'access', label: t('tabs.access'), members: ['access'] },
   ] as { key: Tab; label: string; members: Tab[] }[]).filter((g) => g.members.length > 0)
@@ -3458,6 +3462,8 @@ function WorkspaceDetailContent() {
             ))}
           </div>
         )}
+
+        {activeTab === 'ansible' && ansiblePermissions && <AnsiblePanel workspaceId={workspaceId} permissions={ansiblePermissions} />}
 
         {/* Configuration Tab (workspace settings) */}
         {activeTab === 'configuration' && (
