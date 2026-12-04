@@ -190,18 +190,21 @@ export class Controller implements Context {
     this.adapters.advance(launch, this.now);
     const definitionChecks = plan.definitions.map(({ id, revision }) => ({ id, revision }));
     const grant = this.grantCheck(launch.workspace, "run:apply");
+    const credentialPins = launch.nodes.flatMap(node => (node.job?.credentials ?? []).filter(pin => pin.digest));
     const insert = this.db.prepare(
       "INSERT INTO ansible_launches (id, workspace, actor, target, created_at, status, revision, state, mutation, replay_key, fingerprint)" +
       " SELECT ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ? WHERE " + grant.sql +
       " AND NOT EXISTS (SELECT 1 FROM json_each(?) AS required WHERE NOT EXISTS (" +
       "SELECT 1 FROM ansible_definitions WHERE id = json_extract(required.value, '$.id') AND revision = json_extract(required.value, '$.revision')" +
       " AND workspace = ? AND archived_at IS NULL))" +
+      (credentialPins.length ? " AND NOT EXISTS (SELECT 1 FROM json_each(?) p WHERE NOT EXISTS (SELECT 1 FROM secret_versions s JOIN workspaces w ON w.id=s.workspace_id AND w.deleted_at IS NULL WHERE s.id=json_extract(p.value, '$.version') AND s.workspace_id=? AND s.delivery='configure-credentials' AND s.ciphertext_sha256=json_extract(p.value, '$.digest')))" : "") +
       (schedule ? " AND NOT EXISTS (SELECT 1 FROM ansible_launches WHERE target = ? AND status IN (" + activeStatuses + "))" +
         " AND (" + schedule.guard.sql + ")" : "") +
       " ON CONFLICT (workspace, actor, replay_key) DO NOTHING",
     ).bind(
       launch.id, launch.workspace, this.actor, target.id, this.now, launch.status, encode(launch), launch.id, key, hash,
       ...grant.values, JSON.stringify(definitionChecks), launch.workspace,
+      ...(credentialPins.length ? [JSON.stringify(credentialPins), launch.workspace] : []),
       ...(schedule ? [target.id, ...schedule.guard.values] : []),
     );
     const [result] = await this.db.batch([

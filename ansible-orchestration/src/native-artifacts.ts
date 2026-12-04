@@ -23,8 +23,8 @@ function inputs(env: NativeEnv) {
 export function nativeResolver(env: NativeEnv): ControllerAdapters["resolve"] {
   if (!env.NATIVE_INPUTS) return resolveFixture;
   return async (actor, selectors) => {
-    const base = await resolveFixture(actor, selectors);
     if (selectors.credentials.length) throw new HttpError(422, "This native fixture accepts no credential references");
+    const base = await resolveFixture(actor, selectors);
     const pinned = inputs(env);
     return { ...base, source: pinned.source, inventory: { ...base.inventory, digest: pinned.inventoryDigest }, image: env.NATIVE_IMAGE! };
   };

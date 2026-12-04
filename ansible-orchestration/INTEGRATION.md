@@ -6,6 +6,10 @@ Set `ANSIBLE_AUTH_MODE=terrapod` on the controller deployment to accept Phase 1 
 
 Provision `ansible:manage` and `ansible:approve` through a trusted administrator in the integrated deployment. The current TerraPod control API's identity grant allowlist needs to include both capabilities before it can administer those grants. `GET /workspaces/:id/permissions` returns the authenticated actor and current Ansible capabilities to a workspace reader. It also indicates whether the disposable Container dispatch handler is configured.
 
+Set the WebUI's server-side `ANSIBLE_API_URL` when the Ansible controller is a separate Worker. The workspace tab uses the Phase 1 browser session and capability probe. The browser uses the same-origin BFF for launch, approval, cancellation and private artifact downloads.
+
+For scoped Vault credentials, bind the Phase 1 private `SECRET_DOCS` bucket and `BROKER` Worker service and use an independent random `ANSIBLE_CREDENTIAL_KEY` secret. Apply the existing `secret_versions` and `secret_delivery_audit` schema. The disposable Container configuration supplies these bindings when `TP_ANSIBLE_SCOPED_CREDENTIALS=1`. Create a `configure-credentials` version for the launch workspace and store its SOPS document at `<workspace>/<version>.json`. A template references that version by ID. The controller pins its ciphertext digest and releases the validated Vault payload only to the scoped capability for a live attempt. It records an audit row before release. The native supervisor uses temporary files for Vault passwords and exposes survey values to the playbook under `terrapod_survey`.
+
 All paths below start with `/api/v1/ansible`. Lists take `?workspace-id=WORKSPACE` and support `page[number]` and `page[size]`.
 
 - `GET, POST /job-templates`; `GET, PATCH, DELETE /job-templates/:id`; `GET, PUT /job-templates/:id/survey`; `POST /job-templates/:id/launch`.

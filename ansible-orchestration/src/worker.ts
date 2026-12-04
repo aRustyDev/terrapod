@@ -6,12 +6,13 @@ import { advanceWorkflow, handleWorkflow, prepareWorkflow } from "./workflows";
 import { handleSchedules, reconcileSchedules } from "./schedules";
 import { handleLifecycle, reconcileAttempts, stopEvent } from "./lifecycle";
 import { nativePublicRoute, nativeResolver, nativeRunnerRoute, type NativeEnv } from "./native-artifacts";
+import { credentialResolver, deliverCredentials, type CredentialEnv } from "./credentials";
 import { handleRunner } from "./runner";
 import { advanceJob, Controller, type ControllerAdapters } from "./store";
 
 export { reconcileSchedules };
 
-interface Env extends NativeEnv {
+interface Env extends NativeEnv, CredentialEnv {
   DB: D1Database;
   ARTIFACTS: R2Bucket;
   FIXTURE_CREDENTIALS?: string;
@@ -62,7 +63,7 @@ function terraPodAuth(env: Env) {
 
 export function controller(env: Env, actor: string, now: number | (() => number) = Date.now, tokenHash?: string) {
   const identity = terraPodAuth(env) ? { tokenHash } : undefined;
-  return new Controller(env.DB, actor, now, { ...adapters, resolve: nativeResolver(env) }, identity);
+  return new Controller(env.DB, actor, now, { ...adapters, resolve: credentialResolver(env, nativeResolver(env)) }, identity);
 }
 
 export default {
@@ -98,10 +99,11 @@ export default {
         if (result) return result;
       }
       if (pathname.startsWith(internal)) {
+        const path = pathname.slice(internal.length).split("/");
+        if (path.length === 3 && path[0] === "attempts" && path[2] === "credentials" && request.method === "GET") return await deliverCredentials(env, request, identifier(path[1], "attempt id"));
         const runner = await fixtureRunner(request, parseFixture(env.FIXTURE_CREDENTIALS));
         const control = controller(env, "runner:" + runner.id);
-        const path = pathname.slice(internal.length).split("/");
-        const result = await nativeRunnerRoute(control, env, runner, request, path) ?? await handleRunner(control, runner, request, path, stopEvent);
+        const result = await nativeRunnerRoute(control, env, runner, request, path) ?? await handleRunner(control, runner, request, path, stopEvent, env);
         if (result) return result;
       }
       throw new HttpError(404, "Route not found");

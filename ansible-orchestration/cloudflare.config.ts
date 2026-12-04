@@ -13,7 +13,9 @@ export default defineConfig(({ mode }) => {
       !origin?.startsWith("https://" + name + ".") || !origin.endsWith(".workers.dev"))) {
     throw new Error("Container mode requires the isolated fixture name, pinned image, and matching Workers origin");
   }
-  const app = native ? defineContainer({ name: name + "-runner", image: { reference: image! }, instanceType: "standard-1", maxInstances: 1 }) : null;
+  const scoped = process.env.TP_ANSIBLE_SCOPED_CREDENTIALS === "1";
+  if (scoped && !native) throw new Error("Scoped credentials require isolated Container mode");
+  const app = native ? defineContainer({ name: name + "-runner", image: { reference: image! }, instanceType: "standard-1", maxInstances: 2 }) : null;
   return { ...(app ? { containers: [app] } : {}), worker: {
     name,
     entrypoint: app ? "./src/native-worker.ts" : "./src/worker.ts",
@@ -28,6 +30,7 @@ export default defineConfig(({ mode }) => {
       DB: bindings.d1({ name }),
       ARTIFACTS: bindings.r2({ name: name + "-artifacts" }),
       FIXTURE_CREDENTIALS: bindings.secret(),
+      ...(scoped ? { SECRET_DOCS: bindings.r2({ name: name + "-secrets" }), BROKER: bindings.worker({ worker: name + "-key-broker" }), ANSIBLE_CREDENTIAL_KEY: bindings.secret() } : {}),
       ...(process.env.TP_ANSIBLE_AUTH_MODE ? { ANSIBLE_AUTH_MODE: bindings.text(process.env.TP_ANSIBLE_AUTH_MODE) } : {}),
       ...(app ? {
         NATIVE_INPUTS: bindings.secret(),

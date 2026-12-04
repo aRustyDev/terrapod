@@ -22,4 +22,5 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s native/tests -q
       - run: npm run build
