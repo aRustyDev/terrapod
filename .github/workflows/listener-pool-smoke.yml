@@ -1,10 +1,13 @@
-name: Disposable listener pool preflight
+name: Disposable listener pool qualification
 on:
   push:
     branches: [codex/sops-pr-pinned-listener]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: listener-qualification-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   preflight:
     runs-on: ubuntu-latest

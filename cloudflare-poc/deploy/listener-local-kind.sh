@@ -9,8 +9,11 @@ cleanup() {
   rm -rf "$fixture_dir"
 }
 trap cleanup EXIT
-gateway=$(docker network inspect kind --format '{{(index .IPAM.Config 0).Gateway}}')
-[[ "$gateway" =~ ^[0-9.]+$ ]]
+gateway=$(docker inspect terrapod-phase1-control-plane --format '{{json .NetworkSettings.Networks}}' |
+  jq -er '.kind.Gateway | select(type=="string" and test("^[0-9.]+$"))') || {
+    echo 'The disposable kind node has no IPv4 Docker bridge gateway' >&2
+    exit 1
+  }
 TP_LISTENER_FIXTURE_HOST="$gateway" TP_LISTENER_FIXTURE_NAMESPACE=terrapod-phase1 node test/listener-configure-local.mjs "$fixture_dir" >"$fixture_dir/fixture.log" 2>&1 &
 fixture_pid=$!
 for _ in $(seq 1 120); do
