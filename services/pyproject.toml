@@ -34,7 +34,7 @@ slack-sdk = "^3.33.0"
 pyyaml = "^6.0.0"
 aiofiles = "^25.1.0"
 # AWS S3
-aioboto3 = "^15.5.0"
+aiobotocore = ">=3.8.0,<4.0"
 # Azure Blob Storage
 azure-storage-blob = "^12.25.0"
 azure-identity = "^1.21.0"
@@ -178,7 +178,6 @@ warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
 module = [
-    "aioboto3",
     "aiobotocore.*",
     "azure.*",
     "google.*",
