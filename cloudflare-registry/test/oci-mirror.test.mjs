@@ -69,8 +69,9 @@ test('mutable tags resolve verified images and retain cached content during upst
   t.after(() => mf.dispose());
   const pull = () => mf.dispatchFetch('https://test/v2/registry.example/team/image/manifests/latest',{headers:authorization('reader')});
   let result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest));
-  current = manifest2; result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest2));
-  failUpstream = true; result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest2));
+  const before = calls; result = await pull(); assert.equal(result.status,200); assert.equal(calls,before);
+  current = manifest2; await db.prepare('UPDATE oci_mirror_tag_refreshes SET checked_at=0').run(); result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest2));
+  failUpstream = true; await db.prepare('UPDATE oci_mirror_tag_refreshes SET checked_at=0').run(); result = await pull(); assert.equal(result.status,200); assert.equal(result.headers.get('docker-content-digest'),digest(manifest2));
   assert.equal((await db.prepare('SELECT digest FROM oci_tags WHERE repository=? AND tag=?').bind('registry.example/team/image','latest').first()).digest,digest(manifest2));
   assert.ok(calls >= 8);
 });

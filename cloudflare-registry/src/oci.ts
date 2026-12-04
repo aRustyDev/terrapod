@@ -237,6 +237,15 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
   const origin = mirrorOrigin(env, name);
   if (!origin) return;
   const previous = await first(env, 'SELECT digest FROM oci_tags WHERE repository=? AND tag=?', name, tag);
+  // Match upstream's 24-hour default; zero pins the first resolved digest.
+  const rawTTL = (env as RegistryEnv & { OCI_MIRROR_TAG_TTL_SECONDS?: string }).OCI_MIRROR_TAG_TTL_SECONDS;
+  const ttl = rawTTL === undefined ? 86400 : Number(rawTTL);
+  if (!Number.isSafeInteger(ttl) || ttl < 0) fail(400,'UNSUPPORTED','invalid OCI mirror tag TTL');
+  if (previous) {
+    if (ttl === 0) return;
+    const refresh = await first(env,'SELECT checked_at FROM oci_mirror_tag_refreshes WHERE repository=? AND tag=?',name,tag);
+    if (refresh && Date.now() - refresh.checked_at < ttl * 1000) return;
+  }
   const token = crypto.randomUUID();
   await env.DB.prepare('INSERT INTO oci_mirror_tag_refreshes(repository,tag,token) VALUES(?,?,?) ON CONFLICT(repository,tag) DO UPDATE SET token=excluded.token').bind(name,tag,token).run();
   const key = `oci/tag-checks/${crypto.randomUUID()}`;
@@ -254,7 +263,10 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
   } catch (e) {
     // A known tag remains useful during upstream failures or failed verification.
     if (!previous) throw e;
-  } finally { await env.STAGING.delete(key).catch(() => {}); }
+  } finally {
+    await env.STAGING.delete(key).catch(() => {});
+    await env.DB.prepare('UPDATE oci_mirror_tag_refreshes SET checked_at=? WHERE repository=? AND tag=? AND token=?').bind(Date.now(),name,tag,token).run();
+  }
 }
 
 export async function ociRoutes(request: Request, env: RegistryEnv): Promise<Response | null> {
