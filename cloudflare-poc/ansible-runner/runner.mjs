@@ -2,9 +2,26 @@
 import { mkdtemp, mkdir, writeFile, rm, chown, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const timeout = 5000;
+const runFile = promisify(execFile);
+const verifyIsolation = `
+const fs = require('node:fs');
+if (process.getuid() !== 65534 || process.getgid() !== 65534 || 'TP_CONFIGURE_RUNNER_TOKEN' in process.env) process.exit(1);
+for (const file of fs.readdirSync('.')) {
+  const info = fs.statSync(file);
+  if ((info.mode & 0o777) !== (info.isDirectory() ? 0o700 : 0o600)) process.exit(1);
+}
+if ((fs.statSync('.').mode & 0o777) !== 0o700) process.exit(1);
+try {
+  fs.accessSync('/proc/' + process.argv[1] + '/environ', fs.constants.R_OK);
+  process.exit(1);
+} catch (error) {
+  if (!['EACCES', 'EPERM', 'ENOENT'].includes(error.code)) process.exit(1);
+}
+`;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 function controlUrl(value, allowLoopback) {
   const url = new URL(value);
@@ -60,10 +77,14 @@ async function execute(base, id, token, config, secrets) {
       if (typeof process.getuid !== 'function' || process.getuid() !== 0) throw Error('Cannot isolate Ansible');
       await giveAttemptToChild(dir, 65534, 65534);
     }
+    const childOptions = { cwd: dir, ...(isolate ? { uid: 65534, gid: 65534 } : {}),
+      env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: home, ANSIBLE_HOME: home, ANSIBLE_LOCAL_TEMP: local, ANSIBLE_NOCOLOR: '1' },
+    };
+    if (isolate) await runFile(process.execPath, ['-e', verifyIsolation, String(process.pid)], { ...childOptions, timeout });
     const live = async () => (await request(base, `/internal/configure/runs/${encodeURIComponent(id)}/liveness`, token)).status === 204;
     if (!await live()) throw Error('Attempt inactive');
     child = spawn('ansible-playbook', ['-i', inventory, ...vaultArgs, playbook], {
-      cwd: dir, detached: true, stdio: 'ignore', ...(isolate ? { uid: 65534, gid: 65534 } : {}), env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: home, ANSIBLE_HOME: home, ANSIBLE_LOCAL_TEMP: local, ANSIBLE_NOCOLOR: '1' },
+      ...childOptions, detached: true, stdio: 'ignore',
     });
     let done = false, code = null;
     const finished = new Promise(resolve => { child.once('error', () => { done = true; resolve(); }); child.once('exit', c => { code = c; done = true; resolve(); }); });

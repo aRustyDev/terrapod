@@ -55,10 +55,8 @@ async function main() {
     });
     assert.ok(!encrypted.includes(values.vaultValue), 'Vault value was not encrypted');
     const playbook = `- hosts: localhost\n  gather_facts: false\n  vars:\n${encrypted.split('\n').map(line => '    '+line).join('\n')}\n  tasks:\n    - ansible.builtin.assert:\n        that:\n          - (ansible_password | hash('sha256')) == '${digest(values.password)}'\n          - (ansible_become_password | hash('sha256')) == '${digest(values.become)}'\n          - (lookup('ansible.builtin.file', ansible_ssh_private_key_file) | hash('sha256')) == '${digest(values.key)}'\n          - (fixture_vault_value | hash('sha256')) == '${digest(values.vaultValue)}'\n      no_log: true\n`;
-    const isolatedProcess = "import glob, os, stat; paths = glob.glob('key-*') + glob.glob('vault-*') + ['inventory.json']; assert os.getuid() == 65534 and not os.access('/proc/1/environ', os.R_OK) and 'TP_CONFIGURE_RUNNER_TOKEN' not in os.environ and len(paths) == 3 and all(stat.S_IMODE(os.stat(path).st_mode) == 0o600 for path in paths)";
-    const qualifiedPlaybook = playbook + `    - name: Verify process and credential file isolation\n      ansible.builtin.command:\n        argv: ["/usr/local/bin/python3", "-c", ${JSON.stringify(isolatedProcess)}]\n      changed_when: false\n      no_log: true\n`;
     const inventory = {all:{hosts:{localhost:{ansible_connection:'local',ansible_ssh_private_key_file:'${terrapod:fixture.private_key}',ansible_password:'${terrapod:fixture.password}',ansible_become_password:'${terrapod:fixture.become_password}'}}}};
-    const input = {'secret-version':version.id,playbook:qualifiedPlaybook,inventory};
+    const input = {'secret-version':version.id,playbook,inventory};
     for (const delivery of ['plan-env','apply-env']) {
       const bad = await store(ws, delivery, delivery, {CLOUDFLARE_API_TOKEN:random()});
       await expect(`/api/v1/workspaces/${ws.id}/configure-runs`,409,{method:'POST',body:{...input,'secret-version':bad.id}});
