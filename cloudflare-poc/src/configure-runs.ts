@@ -52,8 +52,7 @@ export async function configureRoutes(request: Request, env: ControlEnv, path: s
     const hosted = !!env.CONFIGURE_RUNNER_TOKEN && equalSecret(request.headers.get('authorization') ?? '', 'Bearer ' + env.CONFIGURE_RUNNER_TOKEN);
     requireBearer(request, hosted ? env.CONFIGURE_RUNNER_TOKEN : env.CONFIGURE_LISTENER_TOKEN);
     if (hosted && !header) throw new HttpError(422, 'Configure run header required');
-    let input: Record<string, unknown> = {}; if (request.body) input = await body(request);
-    const id = header ?? input.id;
+    const id = header ?? (await body(request, undefined, { allowEmpty: true })).id;
     if (id !== undefined && (typeof id !== 'string' || !validID.test(id))) throw new HttpError(422, 'Invalid configure run');
     const nonce = crypto.randomUUID(); const runID = id as string | undefined;
     const candidate = await env.DB.prepare(`SELECT r.id FROM configure_runs r JOIN workspaces w ON w.id = r.workspace_id

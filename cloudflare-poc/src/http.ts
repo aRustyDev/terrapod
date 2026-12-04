@@ -27,8 +27,10 @@ export function hash(value: string): Buffer {
   return createHash("sha256").update(value).digest();
 }
 
-export async function body(request: Request, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
-  if (!request.body || Number(request.headers.get("content-length")) > maxBytes) {
+export async function body(request: Request, maxBytes = 64 * 1024, { allowEmpty = false } = {}): Promise<Record<string, unknown>> {
+  const declaredSize = Number(request.headers.get("content-length"));
+  if (!request.body && allowEmpty && declaredSize <= maxBytes) return {};
+  if (!request.body || declaredSize > maxBytes) {
     throw new HttpError(request.body ? 413 : 400, "Invalid JSON body");
   }
 
@@ -44,6 +46,7 @@ export async function body(request: Request, maxBytes = 64 * 1024): Promise<Reco
       if (bytes > maxBytes) throw new HttpError(413, "JSON body exceeds the limit");
       content += decoder.decode(value, { stream: true });
     }
+    if (allowEmpty && bytes === 0) return {};
     return record(JSON.parse(content + decoder.decode()));
   } catch (error) {
     if (error instanceof HttpError) throw error;
