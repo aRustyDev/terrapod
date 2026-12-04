@@ -159,15 +159,17 @@ function mirrorOrigin(env: RegistryEnv, name: string): URL | null {
 }
 
 // Admit an OCI image/index and its entire verified closure in one D1 batch.
-async function mirrorManifest(env: RegistryEnv, name: string, digest: string): Promise<void> {
+async function mirrorManifest(env: RegistryEnv, name: string, digest: string, priorManifestBytes = 0): Promise<void> {
   if (sealed(env)) return;
   const origin = mirrorOrigin(env, name);
   if (!origin) return;
   const upstreamRepo = name.split('/').slice(1).join('/');
-  type Candidate = {key:string; digest:string; size:number; kind:'manifest'|'blob'; media?:string; doc?:any};
+  type Candidate = {key:string; digest:string; size:number; kind:'manifest'|'blob'; media?:string; subject?:string|null; artifactType?:string|null; annotations?:string|null};
   const candidates: Candidate[] = [];
   const entries = new Map<string, {kind:'manifest'|'blob'; size:number; media?:string}>();
   let total = 0;
+  let manifestBytes = priorManifestBytes;
+  const maxManifestBytes = 8 * 1024 * 1024;
   let publishAttempted = false;
   const image = 'application/vnd.oci.image.manifest.v1+json';
   const index = 'application/vnd.oci.image.index.v1+json';
@@ -189,7 +191,10 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string): P
     const responseMedia = (fetched.headers.get('content-type') || '').split(';',1)[0].trim();
     if (kind === 'manifest' && ((responseMedia !== image && responseMedia !== index) || (media && responseMedia !== media))) fail(400,'UNSUPPORTED','upstream manifest media type unsupported');
     const key = `oci/mirrors/${crypto.randomUUID()}`;
-    const staged = await stageBody(fetched.body, env.ARTIFACTS, key, {maxBytes:kind === 'manifest' ? MAX_MANIFEST : size, expectedSha256:ref.slice(7)});
+    const remaining = maxManifestBytes - manifestBytes;
+    if (kind === 'manifest' && (remaining <= 0 || (size !== undefined && size > remaining))) fail(400,'MANIFEST_INVALID','upstream manifests exceed aggregate limit');
+    const staged = await stageBody(fetched.body, env.ARTIFACTS, key, {maxBytes:kind === 'manifest' ? Math.min(MAX_MANIFEST, remaining) : size, expectedSha256:ref.slice(7)});
+    if (kind === 'manifest') manifestBytes += staged.size;
     const candidate: Candidate = {key,digest:ref,size:staged.size,kind,...(kind === 'manifest' ? {media:responseMedia} : {})};
     candidates.push(candidate);
     if (size !== undefined && staged.size !== size) fail(400,'MANIFEST_INVALID','upstream descriptor size mismatch');
@@ -199,14 +204,30 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string): P
     const object = await env.ARTIFACTS.get(key); if (!object) throw new Error('mirror manifest missing');
     let doc: any; try { doc = JSON.parse(await object.text()); } catch { fail(400,'MANIFEST_INVALID','upstream manifest is not JSON'); }
     if (!doc || typeof doc !== 'object' || Array.isArray(doc) || doc.schemaVersion !== 2 || (doc.mediaType !== undefined && doc.mediaType !== responseMedia)) fail(400,'MANIFEST_INVALID','upstream manifest is invalid');
-    candidate.doc = doc;
+    const subject = doc.subject?.digest;
+    if (subject !== undefined && (typeof subject !== 'string' || !digestRE.test(subject))) fail(400,'MANIFEST_INVALID','invalid upstream subject');
+    if (doc.artifactType !== undefined && (typeof doc.artifactType !== 'string' || doc.artifactType.length > 1024)) fail(400,'MANIFEST_INVALID','invalid upstream artifact type');
+    let annotations: string | null = null;
+    if (doc.annotations !== undefined) {
+      if (!doc.annotations || typeof doc.annotations !== 'object' || Array.isArray(doc.annotations) || Object.values(doc.annotations).some(v => typeof v !== 'string')) fail(400,'MANIFEST_INVALID','invalid upstream annotations');
+      annotations = JSON.stringify(doc.annotations);
+      if (new TextEncoder().encode(annotations!).byteLength > 16384) fail(400,'MANIFEST_INVALID','upstream annotations exceed limit');
+    }
+    candidate.subject = subject ?? null;
+    candidate.artifactType = doc.artifactType ?? null;
+    candidate.annotations = annotations;
+    let descriptors: any[];
     if (responseMedia === image) {
       if (!doc.config || !Array.isArray(doc.layers) || doc.layers.length > 127) fail(400,'MANIFEST_INVALID','invalid upstream image');
-      for (const d of [doc.config,...doc.layers]) { validate(d); await visit(d.digest,'blob',d.size,d.mediaType,depth+1); }
+      descriptors = [doc.config,...doc.layers];
     } else {
       if (!Array.isArray(doc.manifests) || doc.manifests.length > 127) fail(400,'MANIFEST_INVALID','invalid upstream index');
-      for (const d of doc.manifests) { validate(d); await visit(d.digest,'manifest',d.size,d.mediaType,depth+1); }
+      descriptors = doc.manifests;
     }
+    // Retain only fields needed for recursion across awaited child fetches.
+    const children = descriptors.map(d => { validate(d); return {digest:d.digest,size:d.size,mediaType:d.mediaType}; });
+    doc = undefined; descriptors = [];
+    for (const d of children) await visit(d.digest,responseMedia === image ? 'blob' : 'manifest',d.size,d.mediaType,depth+1);
   }
   try {
     await visit(digest,'manifest');
@@ -217,7 +238,7 @@ async function mirrorManifest(env: RegistryEnv, name: string, digest: string): P
       env.DB.prepare("INSERT INTO oci_mirrors(repository,origin) SELECT name,? FROM oci_repositories WHERE name=? AND owner='@oci-mirror' ON CONFLICT(repository) DO NOTHING").bind(origin.origin,name),
       ...candidates.map(c => c.kind === 'blob'
         ? env.DB.prepare("INSERT INTO oci_blobs(repository,digest,object_key,size) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,c.digest,c.key,c.size,name,origin.origin)
-        : env.DB.prepare("INSERT INTO oci_manifests(repository,digest,object_key,size,media_type,subject,artifact_type,annotations) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,c.digest,c.key,c.size,c.media,typeof c.doc.subject?.digest === 'string' ? c.doc.subject.digest : null,typeof c.doc.artifactType === 'string' ? c.doc.artifactType : null,c.doc.annotations && typeof c.doc.annotations === 'object' ? JSON.stringify(c.doc.annotations) : null,name,origin.origin)),
+        : env.DB.prepare("INSERT INTO oci_manifests(repository,digest,object_key,size,media_type,subject,artifact_type,annotations) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM oci_mirrors WHERE repository=? AND origin=?) ON CONFLICT(repository,digest) DO NOTHING").bind(name,c.digest,c.key,c.size,c.media,c.subject ?? null,c.artifactType ?? null,c.annotations ?? null,name,origin.origin)),
     ];
     publishAttempted = true;
     const result = await env.DB.batch(statements);
@@ -258,7 +279,7 @@ async function mirrorTag(env: RegistryEnv, name: string, tag: string): Promise<v
     const advertised = remote.headers.get('docker-content-digest');
     if (advertised && advertised !== digest) fail(400,'DIGEST_INVALID','upstream tag digest does not match its body');
     const present = await first(env,'SELECT digest FROM oci_manifests WHERE repository=? AND digest=?',name,digest);
-    if (!present) await mirrorManifest(env,name,digest);
+    if (!present) await mirrorManifest(env,name,digest,staged.size);
     await env.DB.prepare("INSERT INTO oci_tags(repository,tag,digest) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM oci_manifests WHERE repository=? AND digest=?) AND EXISTS (SELECT 1 FROM oci_mirror_tag_refreshes WHERE repository=? AND tag=? AND token=?) ON CONFLICT(repository,tag) DO UPDATE SET digest=excluded.digest").bind(name,tag,digest,name,digest,name,tag,token).run();
   } catch (e) {
     // A known tag remains useful during upstream failures or failed verification.

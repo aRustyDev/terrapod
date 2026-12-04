@@ -132,3 +132,28 @@ test('older concurrent tag lookup cannot replace newer verified content', async 
   release(); const oldResult = await older; assert.equal(oldResult.status,200);
   assert.equal((await db.prepare('SELECT digest FROM oci_tags WHERE repository=? AND tag=?').bind('registry.example/team/image','race').first()).digest,digest(next));
 });
+
+test('recursive closure caps aggregate manifest bytes and publishes nothing', async t => {
+  const indexMedia = 'application/vnd.oci.image.index.v1+json';
+  const imageWithPadding = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:media,config:descriptor(config),layers:[],padding:'x'.repeat(3*1024*1024)}));
+  const inner = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:indexMedia,manifests:[{digest:digest(imageWithPadding),size:imageWithPadding.length,mediaType:media}],padding:'x'.repeat(3*1024*1024)}));
+  const outer = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:indexMedia,manifests:[{digest:digest(inner),size:inner.length,mediaType:indexMedia}],padding:'x'.repeat(3*1024*1024)}));
+  const docs = new Map([[digest(outer),[outer,indexMedia]],[digest(inner),[inner,indexMedia]],[digest(imageWithPadding),[imageWithPadding,media]]]);
+  const {mf,db,artifacts} = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:req => {
+    const part = new URL(req.url).pathname.split('/').at(-1); const doc = docs.get(part);
+    if (doc) return new Response(doc[0],{headers:{'content-type':doc[1]}});
+    if (part === digest(config)) return new Response(config);
+    return new Response('missing',{status:404});
+  }}}); t.after(() => mf.dispose());
+  const result = await mf.dispatchFetch('https://test/v2/registry.example/team/image/manifests/'+digest(outer),{headers:authorization('reader')});
+  assert.equal(result.status,400); assert.equal((await db.prepare('SELECT count(*) AS n FROM oci_manifests').first()).n,0);
+  assert.equal((await db.prepare('SELECT count(*) AS n FROM oci_blobs').first()).n,0); assert.equal((await artifacts.list()).objects.length,0);
+});
+
+test('oversized mirror annotations are rejected before publication', async t => {
+  const annotated = Buffer.from(JSON.stringify({schemaVersion:2,mediaType:media,config:descriptor(config),layers:[],annotations:{large:'x'.repeat(16384)}}));
+  const {mf,db} = await workerFixture({bindings:{CACHE_ONLY:'false',UPSTREAMS:'https://registry.example',OCI_UPSTREAMS:'https://registry.example'},serviceBindings:{UPSTREAM:() => new Response(annotated,{headers:{'content-type':media}})}});
+  t.after(() => mf.dispose());
+  const result = await mf.dispatchFetch('https://test/v2/registry.example/team/image/manifests/'+digest(annotated),{headers:authorization('reader')});
+  assert.equal(result.status,400); assert.equal((await db.prepare('SELECT count(*) AS n FROM oci_manifests').first()).n,0);
+});
