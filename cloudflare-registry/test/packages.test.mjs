@@ -114,7 +114,7 @@ test('NuGet rejects mismatched package hashes', async () => {
 test('npm verifies registry signature against downloaded integrity before publication', async () => {
   const { env, routes, calls, objects, call, db } = setup();
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const integrity = `sha512-${hash('sha512', 'signed bytes', 'base64')}`;
+  const integrity = `sha384-${hash('sha384', 'signed bytes', 'base64')}`;
   const signature = sign('sha256', Buffer.from(`pkg@1.0.0:${integrity}`), privateKey).toString('base64');
   const index = sig => ({ name: 'pkg', versions: { '1.0.0': { dist: { tarball: 'https://files.example/pkg-1.0.0.tgz', integrity, signatures: [{ keyid: 'key1', sig }] } } } });
   routes.set('https://registry.npmjs.org/pkg', () => Response.json(index(signature)));
@@ -125,6 +125,24 @@ test('npm verifies registry signature against downloaded integrity before public
   env.CACHE_ONLY = 'true'; const before = calls.length;
   assert.equal((await call('npm/pkg/-/pkg-1.0.0.tgz')).status, 302);
   assert.equal(calls.length, before); assert.equal(objects.size, 1);
+});
+
+test('npm rejects bytes matching only an unsigned legacy digest', async () => {
+  const { routes, objects, call, db } = setup();
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const integrity = `sha384-${hash('sha384', 'signed bytes', 'base64')}`;
+  const sig = sign('sha256', Buffer.from(`pkg@1.0.0:${integrity}`), privateKey).toString('base64');
+  routes.set('https://registry.npmjs.org/pkg', () => Response.json({ versions: { '1.0.0': { dist: {
+    tarball: 'https://files.example/pkg-1.0.0.tgz', integrity, shasum: hash('sha1', 'different bytes', 'hex'),
+    signatures: [{ keyid: 'key1', sig }],
+  } } } }));
+  routes.set('https://registry.npmjs.org/-/npm/v1/keys', () => Response.json({ keys: [
+    { keyid: 'key1', key: publicKey.export({ type: 'spki', format: 'der' }).toString('base64') },
+  ] }));
+  routes.set('https://files.example/pkg-1.0.0.tgz', () => new Response('different bytes'));
+  assert.equal((await call('npm/pkg/-/pkg-1.0.0.tgz')).status, 502);
+  assert.equal(objects.size, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM package_provenance').get().count, 0);
 });
 
 test('npm refuses invalid or unknown registry signatures and retains no object', async () => {

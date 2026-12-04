@@ -47,8 +47,16 @@ function npmEntries(doc: Document): Array<[string, Document, string]> {
   });
 }
 function npmDigest(entry: Document): { algorithm: string; value: string } | null {
-  const integrity = typeof entry.dist.integrity === 'string' ? entry.dist.integrity.split(/\s+/).find((s: string) => /^sha512-[A-Za-z0-9+/]+={0,2}$/.test(s)) : null;
-  if (integrity) return { algorithm: 'sha512', value: Buffer.from(integrity.slice(7), 'base64').toString('hex') };
+  const tokens = typeof entry.dist.integrity === 'string' ? entry.dist.integrity.split(/\s+/) as string[] : [];
+  for (const algorithm of ['sha512', 'sha384', 'sha256']) {
+    for (const token of tokens) {
+      if (!token.startsWith(`${algorithm}-`)) continue;
+      const encoded = token.slice(7);
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) continue;
+      const digest = Buffer.from(encoded, 'base64');
+      if (digest.length === Number(algorithm.slice(3)) / 8) return { algorithm, value: digest.toString('hex') };
+    }
+  }
   const shasum = entry.dist.shasum;
   if (typeof shasum === 'string' && /^[a-fA-F0-9]{40}$/.test(shasum)) return { algorithm: 'sha1', value: shasum.toLowerCase() };
   return null;
@@ -63,6 +71,9 @@ async function artifact(request: Request, env: RegistryEnv, ecosystem: Ecosystem
   if (!entry) throw new HttpError(404, 'Package file not found');
   const digest = ecosystem === 'pypi' ? { algorithm: 'sha256', value: entry.hashes.sha256.toLowerCase() } : npmDigest(entry);
   if (!digest) throw new HttpError(502, 'Package file has no supported digest');
+  if (npmMatch && digest.algorithm === 'sha1' && entry.dist.signatures?.length) {
+    throw new HttpError(502, 'Signed npm package requires a supported integrity digest');
+  }
   let url: URL;
   try { url = new URL(ecosystem === 'pypi' ? entry.url : entry.dist.tarball); } catch { throw new HttpError(502, 'Invalid package file URL'); }
   const upstream = await upstreamFetch(env, url);
