@@ -1,15 +1,17 @@
-# Cloudflare-native TerraPod configure
+# Cloudflare TerraPod VCS fixture
 
-The parity reference is TerraPod `v2.0.0-beta.7` at `9f90abaad84d50556ee3bcd705eb9569439b5f35`. This directory contains the Cloudflare-native PoC and an independent staging entrypoint for the configure foundation.
+This proof implements the default merge-then-apply workflow for explicitly linked OpenTofu workspaces. Its contract reference is TerraPod `v2.0.0-beta.7`, commit `9f90abaad84d50556ee3bcd705eb9569439b5f35`.
 
-## Validation
+## Verify locally
 
-Run `npm ci`, `npm run typecheck`, and `npm test` from this directory. The tests use disposable Miniflare D1 and R2. Set `TP_TOFU_BIN` to the exact OpenTofu binary to run the pinned CLI checks.
+From this directory, install the locked Node dependencies with `npm ci`. Run `npm run typecheck` and `npm test`. Miniflare supplies isolated D1, R2, and synthetic providers. Listener tests require OpenSSL with Ed25519 support. Set `TP_OPENSSL_BIN` when the system OpenSSL lacks it. The runner uses a root-level gzip archive and the existing configured-run contract. The local regression suite can also use an installed OpenTofu binary via `TP_TOFU_BIN`.
 
-## Isolated staging
+The fixture exercises administrator-managed connections at `/api/v1/vcs-connections`, workspace linking through the TFE API, GitHub and GitLab events under `/api/v1/vcs-events`, and run metadata under `/api/tfe/v2/runs`. The fixture-only admin route `POST /api/v1/vcs-poll` runs the same reconciliation used by scheduled polling. Repository contents, credentials, and status targets are synthetic.
 
-Create a new D1 database named `<prefix>-control` and a private R2 bucket named `<prefix>-artifacts`. Supply the new database ID as `TP_ANSIBLE_STAGING_D1` and a `terrapod-ansible-staging-<12 lowercase hex characters>` prefix as `TP_ANSIBLE_STAGING_PREFIX`. Apply the migrations to that database. From `cloudflare-poc/ansible-staging`, run `npm ci` and then `npx cf deploy --no-provision --secrets-file <protected-file>` with fresh independent values for `CONFIGURE_POOL_TOKEN` and `CONFIGURE_STAGING_TOKEN`.
+## Integrate and qualify
 
-The staging operator bearer grants access to the synthetic fixtures. The different pool bearer claims work for the dedicated pool and acknowledges termination. The runner uses a lease and workspace fence for archive reads, heartbeats, target receipts, artifacts, and completion. The archive digest identifies the input. The R2 bindings and all operator data routes require authentication. The health endpoint returns an empty response.
+Use a dedicated deployment prefix, Workers subdomain, D1, private R2, generated fixture secrets, and fresh Linux compute. Apply the SQL migrations in order. Deploy the private provider fixture, key broker, compute, and control profiles, then run `node provider-fixture/smoke.mjs` with the isolated fixture origin and credentials. Keep provider traffic on the service binding. The control Worker owns all control-plane writes. The fixture transfer path uses its own authenticated staging bucket binding.
 
-`node deploy/standalone-smoke.mjs ORIGIN ARCHIVE IMAGE_DIGEST SECRETS_FILE` launches a trusted fixture and verifies a changed host, artifact access, and a stable OpenTofu state-version count. Start a native runner in the dedicated private pool to execute the assignment.
+Run admission writes the configuration version, run, and replay decision together. Both approval and an apply claim require a current VCS source binding. Speculative and drift runs end after planning. Workspaces awaiting a drift check expose its latest result and run ID. The fixture covers cost and AI artifact contracts in executable tests. Future cost integration needs a trusted pricesheet and plan JSON from the Linux runner. AI needs a redaction review, a model transport, and explicit opt-in.
+
+The next parity work includes production connection RBAC, repository-wide aggregate policy results, drift ignore rules and notifications, live-provider qualification, apply-then-merge, and workspace or registry autodiscovery. Keep status receipts with the exact merged revision and record local and hosted results individually.

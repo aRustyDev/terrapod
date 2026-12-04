@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "result": "blocked",
+  "counts": {
+    "pass": 0,
+    "fail": 3,
+    "unimplemented": 0,
+    "blocked": 1
+  },
+  "sourceFingerprint": "9f90abaad84d50556ee3bcd705eb9569439b5f35",
+  "targetFingerprint": "sha256:eb5609dcd079b4effdaa05b5c55899a227bd29caa71f41dfc4811d3413832138",
+  "results": [
+    {
+      "id": "browser.local-login",
+      "title": "Pinned browser local provider and session establishment",
+      "result": "fail",
+      "implementation": "observed",
+      "local": "fail",
+      "hosted": "not-run",
+      "source": {
+        "id": "browser.local-login",
+        "value": {
+          "providerStatus": 200,
+          "form": true,
+          "authorizeStatus": 200,
+          "exchangeStatus": 200,
+          "session": true
+        }
+      },
+      "target": {
+        "id": "browser.local-login",
+        "value": {
+          "providerStatus": 401,
+          "form": false,
+          "authorizeStatus": 0,
+          "exchangeStatus": 0,
+          "session": false
+        }
+      }
+    },
+    {
+      "id": "browser.workspace-navigation",
+      "title": "Pinned browser workspace list and detail with fixture session",
+      "result": "fail",
+      "implementation": "observed",
+      "local": "fail",
+      "hosted": "not-run",
+      "source": {
+        "id": "browser.workspace-navigation",
+        "value": {
+          "listStatus": 200,
+          "listHeading": true,
+          "workspaceVisible": true,
+          "detailNavigation": true
+        }
+      },
+      "target": {
+        "id": "browser.workspace-navigation",
+        "value": {
+          "listStatus": 404,
+          "listHeading": true,
+          "workspaceVisible": false,
+          "detailNavigation": false
+        }
+      }
+    },
+    {
+      "id": "browser.workspace-event-reconnect",
+      "title": "Workspace events update the loaded browser after reconnect",
+      "result": "fail",
+      "implementation": "observed",
+      "local": "fail",
+      "hosted": "not-run",
+      "source": {
+        "id": "browser.workspace-event-reconnect",
+        "value": {
+          "streamStatus": 200,
+          "firstUpdate": true,
+          "reconnectStatus": 200,
+          "secondUpdate": true
+        }
+      },
+      "target": {
+        "id": "browser.workspace-event-reconnect",
+        "value": {
+          "streamStatus": 404,
+          "firstUpdate": false,
+          "reconnectStatus": 0,
+          "secondUpdate": false
+        }
+      }
+    },
+    {
+      "id": "browser.pkce-callback",
+      "title": "Pinned browser callback exchanges a code and stores a session",
+      "result": "blocked",
+      "implementation": "undetermined",
+      "local": "blocked",
+      "hosted": "not-run",
+      "source": {
+        "id": "browser.pkce-callback",
+        "value": {
+          "authorizeStatus": 200,
+          "exchangeStatus": 200,
+          "session": true
+        }
+      },
+      "target": {
+        "id": "browser.pkce-callback",
+        "blocked": "case could not be observed"
+      }
+    }
+  ]
+}
