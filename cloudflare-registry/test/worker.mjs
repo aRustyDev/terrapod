@@ -26,6 +26,7 @@ export async function workerFixture(options = {}) {
     entryPoints: [fileURLToPath(new URL(options.entry ?? "src/index.ts", project))],
     bundle: true, format: "esm", target: "es2024", platform: "node", write: false,
     external: ["cloudflare:workers"],
+    banner: { js: "import * as __sigstoreCrypto from 'node:crypto'; import * as __sigstoreUtil from 'node:util'; const require = (name) => name === 'crypto' ? __sigstoreCrypto : name === 'util' ? __sigstoreUtil : (() => { throw new Error('unsupported: ' + name) })();" },
   });
   const authTokens = Object.fromEntries(Object.entries(credentials).map(([role, token]) =>
     [createHash("sha256").update(token).digest("hex"), fixturePrincipals[role]]));

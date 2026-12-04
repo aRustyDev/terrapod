@@ -3,13 +3,16 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const dir = dirname(fileURLToPath(import.meta.url));
-const temp = await mkdtemp(join(tmpdir(), 'packages-test-'));
+const temp = await mkdtemp(join(dir, '.packages-test-'));
+process.on('exit', () => rmSync(temp, { recursive: true, force: true }));
 await writeFile(join(temp, 'packages.ts'), (await readFile(join(dir, '../src/packages.ts'), 'utf8')).replace("from './core'", "from './core.ts'").replace("from './provenance'", "from './provenance.ts'"));
-await writeFile(join(temp, 'provenance.ts'), (await readFile(join(dir, '../src/provenance.ts'), 'utf8')).replace("from './core'", "from './core.ts'"));
+await writeFile(join(temp, 'provenance.ts'), (await readFile(join(dir, '../src/provenance.ts'), 'utf8')).replace("from './core'", "from './core.ts'").replace("from './sigstore-root'", "from './sigstore-root.ts'"));
+await writeFile(join(temp, 'sigstore-root.ts'), await readFile(join(dir, '../src/sigstore-root.ts'), 'utf8'));
 await writeFile(join(temp, 'core.ts'), `
 export class HttpError extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
 export async function principal(request: Request) { if (!request.headers.has('authorization')) throw new HttpError(401, 'Unauthorized'); return { id: 'test', role: 'read' }; }
@@ -19,7 +22,7 @@ export async function stageBody(body: ReadableStream, bucket: any, key: string) 
 export async function downloadURL(_request: Request, _env: any, key: string) { return 'https://registry.example/registry-objects/' + key; }
 `);
 const { packageRoutes } = await import(pathToFileURL(join(temp, 'packages.ts')).href);
-const sql = await readFile(join(dir, '../migrations/0040_packages.sql'), 'utf8') + await readFile(join(dir, '../migrations/0047_provenance.sql'), 'utf8');
+const sql = await readFile(join(dir, '../migrations/0040_packages.sql'), 'utf8') + await readFile(join(dir, '../migrations/0047_provenance.sql'), 'utf8') + await readFile(join(dir, '../migrations/0048_pypi_provenance.sql'), 'utf8');
 function setup() {
   const db = new DatabaseSync(':memory:'); db.exec(sql);
   const objects = new Map(); const routes = new Map(); const calls = [];
@@ -31,18 +34,18 @@ const hash = (algorithm, text, format = 'hex') => createHash(algorithm).update(t
 
 test('PyPI caches verified files and sealed index exposes only present bytes', async () => {
   const { env, routes, calls, call, objects } = setup();
-  routes.set('https://pypi.org/simple/example-pkg/', () => Response.json({ files: [ { filename: 'example-1.whl', url: 'https://files.example/a', hashes: { sha256: hash('sha256', 'good') } }, { filename: 'example-2.whl', url: 'https://files.example/b', hashes: { sha256: hash('sha256', 'other') } } ] }));
+  routes.set('https://pypi.org/simple/example-pkg/', () => Response.json({ files: [ { filename: 'example_pkg-1-py3-none-any.whl', url: 'https://files.example/a', hashes: { sha256: hash('sha256', 'good') } }, { filename: 'example_pkg-2-py3-none-any.whl', url: 'https://files.example/b', hashes: { sha256: hash('sha256', 'other') } } ] }));
   routes.set('https://files.example/a', () => new Response('good'));
   assert.equal((await call('pypi/simple/example_pkg/', false)).status, 401);
   const index = await (await call('pypi/simple/example_pkg/')).json();
   assert.equal(index.files.length, 2); assert.match(index.files[0].url, /^https:\/\/registry.example\//);
-  assert.equal((await call('pypi/simple/example_pkg/example-1.whl')).status, 302);
+  assert.equal((await call('pypi/simple/example_pkg/example_pkg-1-py3-none-any.whl')).status, 302);
   assert.equal(objects.size, 1);
   env.CACHE_ONLY = 'true'; const before = calls.length;
   const sealedIndex = await (await call('pypi/simple/example_pkg/')).json();
-  assert.deepEqual(sealedIndex.files.map(f => f.filename), ['example-1.whl']);
-  assert.equal((await call('pypi/simple/example_pkg/example-1.whl')).status, 302);
-  assert.equal((await call('pypi/simple/example_pkg/example-2.whl')).status, 404);
+  assert.deepEqual(sealedIndex.files.map(f => f.filename), ['example_pkg-1-py3-none-any.whl']);
+  assert.equal((await call('pypi/simple/example_pkg/example_pkg-1-py3-none-any.whl')).status, 302);
+  assert.equal((await call('pypi/simple/example_pkg/example_pkg-2-py3-none-any.whl')).status, 404);
   assert.equal(calls.length, before);
 });
 
@@ -61,9 +64,9 @@ test('npm scoped packuments rewrite URLs, verify SRI and survive sealing', async
 
 test('digest mismatch does not publish bytes', async () => {
   const { routes, objects, call } = setup();
-  routes.set('https://pypi.org/simple/bad/', () => Response.json({ files: [{ filename: 'bad.whl', url: 'https://files.example/bad', hashes: { sha256: hash('sha256', 'expected') } }] }));
+  routes.set('https://pypi.org/simple/bad/', () => Response.json({ files: [{ filename: 'bad-1-py3-none-any.whl', url: 'https://files.example/bad', hashes: { sha256: hash('sha256', 'expected') } }] }));
   routes.set('https://files.example/bad', () => new Response('wrong'));
-  assert.equal((await call('pypi/simple/bad/bad.whl')).status, 502);
+  assert.equal((await call('pypi/simple/bad/bad-1-py3-none-any.whl')).status, 502);
   assert.equal(objects.size, 0);
 });
 
@@ -165,4 +168,54 @@ test('npm records unavailable trust root separately from absent signatures', asy
   routes.set('https://files.example/pkg-1.0.0.tgz', () => new Response('bytes'));
   assert.equal((await call('npm/pkg/-/pkg-1.0.0.tgz')).status, 302);
   assert.equal(db.prepare('SELECT status FROM package_provenance').get().status, 'unavailable');
+});
+
+test('PyPI verifies a real PEP 740 distribution and rejects modified attestations', async () => {
+  const { routes, call, objects, db } = setup();
+  const filename = 'pypi_attestations-0.0.31-py3-none-any.whl';
+  const wheel = await readFile(join(dir, `fixtures/${filename}`));
+  const provenance = JSON.parse(await readFile(join(dir, 'fixtures/pypi-provenance.json'), 'utf8'));
+  const digest = hash('sha256', wheel);
+  routes.set('https://pypi.org/simple/pypi-attestations/', () => Response.json({ files: [{ filename, url: 'https://files.example/pkg.whl', provenance: `https://pypi.org/integrity/pypi-attestations/0.0.31/${filename}/provenance`, hashes: { sha256: digest } }] }));
+  routes.set('https://files.example/pkg.whl', () => new Response(wheel));
+  let doc = structuredClone(provenance);
+  routes.set(`https://pypi.org/integrity/pypi-attestations/0.0.31/${filename}/provenance`, () => Response.json(doc));
+  const entry = doc.attestation_bundles[0].attestations[0];
+  entry.envelope.signature = Buffer.alloc(72, 1).toString('base64');
+  assert.equal((await call(`pypi/simple/pypi-attestations/${filename}`)).status, 502);
+  assert.equal(objects.size, 0);
+  doc = structuredClone(provenance);
+  assert.equal((await call(`pypi/simple/pypi-attestations/${filename}`)).status, 302);
+  const row = db.prepare('SELECT status, identity, issuer FROM package_provenance').get();
+  assert.equal(row.status, 'verified'); assert.match(row.identity, /pypi-attestations/); assert.equal(row.issuer, 'https://token.actions.githubusercontent.com');
+});
+
+
+test('PyPI rejects cross-project distribution and stores hyphenated source version', async () => {
+  const { routes, objects, call, db } = setup();
+  routes.set('https://pypi.org/simple/foo-bar/', () => Response.json({ files: [
+    { filename: 'other-1.0.tar.gz', url: 'https://files.example/other', hashes: { sha256: hash('sha256', 'other') } },
+    { filename: 'foo-bar-1.2.3.tar.gz', url: 'https://files.example/source', hashes: { sha256: hash('sha256', 'source') } },
+  ] }));
+  routes.set('https://files.example/other', () => new Response('other'));
+  routes.set('https://files.example/source', () => new Response('source'));
+  assert.equal((await call('pypi/simple/foo-bar/other-1.0.tar.gz')).status, 502);
+  assert.equal(objects.size, 0);
+  assert.equal((await call('pypi/simple/foo-bar/foo-bar-1.2.3.tar.gz')).status, 302);
+  assert.equal(db.prepare('SELECT version FROM package_provenance').get().version, '1.2.3');
+});
+
+
+test('unattested legacy zip and egg use digest verification with unknown version', async () => {
+  const { routes, objects, call, db } = setup();
+  let advertised = false;
+  routes.set('https://pypi.org/simple/foo-bar/', () => Response.json({ files: ['foo-bar-1.2.zip', 'foo_bar-1.2-py3.10.egg'].map(filename => ({ filename, url: `https://files.example/${filename}`, hashes: { sha256: hash('sha256', 'legacy') }, provenance: advertised ? 'https://pypi.org/integrity/foo-bar/1.2/foo-bar-1.2.zip/provenance' : null })) }));
+  for (const file of ['foo-bar-1.2.zip', 'foo_bar-1.2-py3.10.egg']) routes.set(`https://files.example/${file}`, () => new Response('legacy'));
+  advertised = true;
+  assert.equal((await call('pypi/simple/foo-bar/foo-bar-1.2.zip')).status, 502);
+  advertised = false;
+  assert.equal((await call('pypi/simple/foo-bar/foo-bar-1.2.zip')).status, 302);
+  assert.equal((await call('pypi/simple/foo-bar/foo_bar-1.2-py3.10.egg')).status, 302);
+  assert.deepEqual(db.prepare('SELECT version, status FROM package_provenance').all().map(r => [r.version, r.status]), [['', 'absent'], ['', 'absent']]);
+  assert.equal(objects.size, 2);
 });
