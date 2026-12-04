@@ -27,6 +27,10 @@ export default defineConfig(({ mode }) => {
       CACHE_ONLY: bindings.text(process.env.TP_REGISTRY_CACHE_ONLY === "false" ? "false" : "true"),
       UPSTREAMS: bindings.text(process.env.TP_REGISTRY_UPSTREAMS ?? ""),
       OCI_UPSTREAMS: bindings.text(process.env.TP_REGISTRY_OCI_UPSTREAMS ?? ""),
+      ...(process.env.TP_REGISTRY_OCI_MIRROR_TAG_TTL_SECONDS === undefined ? {} : {
+        OCI_MIRROR_TAG_TTL_SECONDS: bindings.text(process.env.TP_REGISTRY_OCI_MIRROR_TAG_TTL_SECONDS),
+      }),
+      ...(process.env.TP_REGISTRY_OCI_AUTH_ENABLED === "true" ? { OCI_UPSTREAM_AUTH: bindings.secret() } : {}),
       BLOCK_UPSTREAM: bindings.text(process.env.TP_REGISTRY_BLOCK_UPSTREAM === "true" ? "true" : "false"),
     },
   } };
