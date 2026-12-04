@@ -1253,8 +1253,8 @@ test("real OpenTofu apply hands the same run and archive to configure", {
     },
   } }), 201);
   const launch = phase => run(process.execPath, [new URL("../runner/once.mjs", import.meta.url).pathname], {
-    env: { ...process.env, TP_CONTROL_URL: control, TP_RUNNER_TOKEN: runnerToken, TP_ALLOW_LOCAL_HTTP: "true",
-      TP_RUN_ID: admitted.id, TP_RUN_PHASE: phase },
+    env: { ...process.env, TP_CONTROL_URL: control, TP_TRANSFER_URL: transfer, TP_RUNNER_TOKEN: runnerToken,
+      TP_ALLOW_LOCAL_HTTP: "true", TP_RUN_ID: admitted.id, TP_RUN_PHASE: phase },
   });
   await launch("plan");
   const planned = await attributes(await request("/api/v1/runs/" + admitted.id), 200);
