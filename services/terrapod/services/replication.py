@@ -252,8 +252,8 @@ def _column_python_type(column_type: Any) -> type | None:
     one that needs coercion, so "don't know" and "nothing to do" are the same
     answer here, and refusing to guess is safe.
 
-    SQLAlchemy's base `TypeEngine.python_type` *raises* rather than returning
-    None, and `TypeDecorator` does not forward the call to its impl. Letting
+    Some SQLAlchemy types raise `NotImplementedError` for `python_type`, and
+    `TypeDecorator` does not forward the call to its impl. Letting
     that propagate would take replication down on any custom column type — the
     first one being `EncryptedText`, i.e. precisely when a credential is in
     flight.
