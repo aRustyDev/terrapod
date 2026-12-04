@@ -26,7 +26,7 @@ export async function startTarget({ candidateDir }) {
     }
     await fingerprintTree(dir);
     const fingerprint = 'sha256:' + hash.digest('hex');
-    const bundle = await build({ entryPoints: [join(dir, 'src/index.ts')], bundle: true,
+    const bundle = await build({ entryPoints: [join(dir, 'src/client-preview.ts')], bundle: true,
       format: 'esm', platform: 'node', target: 'es2024', write: false,
       external: ['cloudflare:workers'], nodePaths: [join(candidateDir, 'node_modules')] });
     const adminToken = randomBytes(32).toString('hex');
