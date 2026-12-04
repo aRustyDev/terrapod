@@ -81,6 +81,7 @@ export interface Workspace {
   name: string;
   execution_mode: "local" | "remote";
   working_directory: string;
+  engine_version: string;
   lock_owner: string | null;
   lock_id: string | null;
   lock_reason: string | null;
@@ -264,7 +265,8 @@ function workspaceResource(ws: Workspace, who: Actor, request: Request) {
       "execution-mode": tfe && ws.execution_mode === "remote" ? "agent" : ws.execution_mode,
       "auto-apply": false,
       "allow-destroy-plan": true,
-      "terraform-version": "latest",
+      "terraform-version": ws.engine_version,
+      ...(!tfe ? { "engine-version": ws.engine_version, "auto-apply-mode": "never" } : {}),
       "working-directory": ws.working_directory,
       "agent-pool-id": pools[0] ?? null,
       "agent-pool-ids": pools,
@@ -675,7 +677,7 @@ function executionMode(value: unknown): "local" | "remote" {
 function validateNativeWorkspaceAttributes(request: Request, attrs: Record<string, unknown>, data: Record<string, unknown>, currentMode = "remote"): void {
   if (!/^\/api\/(?:v1|terrapod\/v1)\//.test(new URL(request.url).pathname)) return;
   if (data.relationships !== undefined && Object.keys(record(data.relationships)).length) throw new HttpError(422, "Unsupported workspace relationship");
-  const supported = new Set(["name", "engine", "execution-mode", "working-directory", "agent-pool-id", "agent-pool-ids"]);
+  const supported = new Set(["name", "engine", "execution-mode", "working-directory", "agent-pool-id", "agent-pool-ids", "engine-version", "terraform-version", "auto-apply-mode"]);
   const defaults: Record<string, unknown> = {
     "execution-backend": "terraform", "resource-cpu": "1", "resource-memory": "2Gi", "engine-version": "latest",
     "ai-policy-mode": "default", "ai-summary-mode": "default",
@@ -685,13 +687,25 @@ function validateNativeWorkspaceAttributes(request: Request, attrs: Record<strin
       "configure-all-hosts", "configure-enabled", "debug-mode", "drift-detection-enabled", "dynamic-inventory-enabled",
       "inventory-scripts-enabled", "plan-apply-enabled", "pulumi-bind-plan", "scheduled-configure-enabled", "terragrunt-enabled"].map(key => [key, false])),
   };
+  if (attrs["auto-apply-mode"] !== undefined && attrs["auto-apply-mode"] !== "never") throw new HttpError(422, "Unsupported auto-apply mode");
   for (const [key, value] of Object.entries(attrs)) {
     if (key === "plan-apply-enabled" && value === false && (attrs["execution-mode"] ?? currentMode) !== "local") throw new HttpError(422, "Unsupported workspace attribute");
     if (supported.has(key)) continue;
     if (key in defaults && value === defaults[key]) continue;
+    if (key === "labels" && value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0) continue;
     if (key === "ansible-collections" && Array.isArray(value) && value.length === 0) continue;
-    throw new HttpError(422, "Unsupported workspace attribute");
+    throw new HttpError(422, "Unsupported workspace attribute: " + key);
   }
+}
+
+function workspaceVersion(attrs: Record<string, unknown>, mode: string, current = "latest"): string {
+  const engine = attrs["engine-version"];
+  const terraform = attrs["terraform-version"];
+  if (engine !== undefined && terraform !== undefined && engine !== terraform) throw new HttpError(422, "Conflicting workspace versions");
+  const value = engine ?? terraform ?? current;
+  if (typeof value !== "string" || !/^(latest|\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$/.test(value)) throw new HttpError(422, "Invalid workspace version");
+  if (mode !== "local" && value !== "latest") throw new HttpError(422, "Remote workspace version selection is unsupported");
+  return value;
 }
 
 async function createWorkspace(request: Request, env: ControlEnv, who: Actor): Promise<Response> {
@@ -703,12 +717,13 @@ async function createWorkspace(request: Request, env: ControlEnv, who: Actor): P
   if (attrs.engine !== undefined && attrs.engine !== "terraform") throw new HttpError(422, "Unsupported workspace engine");
   const mode = executionMode(attrs["execution-mode"] ?? "remote");
   const directory = workingDirectory(attrs["working-directory"] ?? "");
+  const version = workspaceVersion(attrs, mode);
   const pools = workspacePoolInput(attrs);
   const workspaceID = id("ws");
   const nonce = pools === undefined ? null : crypto.randomUUID();
   const insert = env.DB.prepare(
-    "INSERT INTO workspaces (id, name, execution_mode, working_directory, pool_update_nonce, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING RETURNING *",
-  ).bind(workspaceID, name, mode, directory, nonce, now());
+    "INSERT INTO workspaces (id, name, execution_mode, working_directory, engine_version, pool_update_nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING RETURNING *",
+  ).bind(workspaceID, name, mode, directory, version, nonce, now());
   const ws = pools === undefined ? await insert.first<Workspace>() : await updateWorkspacePools(env, insert, workspaceID, nonce!, pools);
   if (!ws) throw new HttpError(422, "Workspace name already exists");
   ws.pool_ids_json = JSON.stringify(pools ?? []);
@@ -739,16 +754,17 @@ async function workspaceRoutes(request: Request, env: ControlEnv, who: Actor, pa
     const name = attrs.name === undefined ? null : string(attrs.name, workspaceName, "workspace name");
     const mode = attrs["execution-mode"] === undefined ? null : executionMode(attrs["execution-mode"]);
     const directory = attrs["working-directory"] === undefined ? null : workingDirectory(attrs["working-directory"]);
+    const version = workspaceVersion(attrs, mode ?? ws.execution_mode, ws.engine_version);
     const pools = workspacePoolInput(attrs);
     const nonce = pools === undefined ? null : crypto.randomUUID();
     const update = env.DB.prepare(
-      "UPDATE workspaces SET name = COALESCE(?, name), execution_mode = COALESCE(?, execution_mode), working_directory = COALESCE(?, working_directory), pool_update_nonce = COALESCE(?, pool_update_nonce) WHERE id = ?" +
+      "UPDATE workspaces SET name = COALESCE(?, name), execution_mode = COALESCE(?, execution_mode), working_directory = COALESCE(?, working_directory), engine_version = ?, pool_update_nonce = COALESCE(?, pool_update_nonce) WHERE id = ?" +
       " AND (? IS NULL OR ? = execution_mode OR (lock_owner IS NULL AND state_diverged = 0))" +
       " AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM workspaces other WHERE other.name = ? AND other.id <> ?))" +
       (who.grants ? " AND EXISTS (SELECT 1 FROM identity_grants g JOIN identity_tokens t ON t.principal_id = g.principal_id" +
         " WHERE g.principal_id = ? AND g.workspace_id = workspaces.id AND g.capability = 'workspace:write' AND t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > unixepoch())" : "") +
       " RETURNING *",
-    ).bind(name, mode, directory, nonce, ws.id, mode, mode, name, name, ws.id, ...(who.grants ? [who.id, who.identityTokenHash] : []));
+    ).bind(name, mode, directory, version, nonce, ws.id, mode, mode, name, name, ws.id, ...(who.grants ? [who.id, who.identityTokenHash] : []));
     const after = pools === undefined ? await update.first<Workspace>() : await updateWorkspacePools(env, update, ws.id, nonce!, pools);
     if (!after) {
       const duplicate = await env.DB.prepare("SELECT id FROM workspaces WHERE name = ? AND id <> ?")

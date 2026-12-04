@@ -110,7 +110,7 @@ before(async () => {
   control = (await pool.ready).origin;
   db = await pool.getD1Database("DB");
   storage = await pool.getR2Bucket("STATE");
-  for (const file of ["0001_control.sql", "0002_managed_runs.sql", "0003_secret_versions.sql", "0004_runner_pools.sql", "0005_workspace_list_revision.sql", "0006_workspace_lock_metadata.sql", "0007_configuration_versions.sql", "0008_listener_enrollment.sql", "0009_workspace_state.sql", "0010_identity.sql", "0011_tfe_runs.sql", "0012_configured_runs.sql", "0013_run_attempt_logs.sql", "0014_run_pool_eligibility.sql", "0015_configuration_identity_fence.sql", "0016_saved_plans.sql", "0017_pool_list_revision.sql", "0018_deleted_workspaces.sql", "0019_operator_state.sql", "0020_run_events.sql", "0021_configuration_transfers.sql", "0023_auto_apply.sql", "0024_upstream_runner.sql", "0025_restore_history.sql", "0026_operator_receipts.sql", "0027_state_lease_fence.sql", "0028_upstream_artifact_uploads.sql", "0029_unchanged_state.sql", "0030_upstream_artifact_transfers.sql", "0031_rollback_receipts.sql"]) {
+  for (const file of ["0001_control.sql", "0002_managed_runs.sql", "0003_secret_versions.sql", "0004_runner_pools.sql", "0005_workspace_list_revision.sql", "0006_workspace_lock_metadata.sql", "0007_configuration_versions.sql", "0008_listener_enrollment.sql", "0009_workspace_state.sql", "0010_identity.sql", "0011_tfe_runs.sql", "0012_configured_runs.sql", "0013_run_attempt_logs.sql", "0014_run_pool_eligibility.sql", "0015_configuration_identity_fence.sql", "0016_saved_plans.sql", "0017_pool_list_revision.sql", "0018_deleted_workspaces.sql", "0019_operator_state.sql", "0020_run_events.sql", "0021_configuration_transfers.sql", "0023_auto_apply.sql", "0024_upstream_runner.sql", "0025_restore_history.sql", "0026_operator_receipts.sql", "0027_state_lease_fence.sql", "0028_upstream_artifact_uploads.sql", "0029_unchanged_state.sql", "0030_upstream_artifact_transfers.sql", "0031_rollback_receipts.sql", "0034_workspace_engine_version.sql"]) {
     const schema = await readFile(new URL("migrations/" + file, repo), "utf8");
     for (const statement of schema.trim().split(/\n(?=CREATE|ALTER|DROP)/)) {
       await db.prepare(statement.trim()).run();
@@ -216,6 +216,20 @@ async function newWorkspace(name, mode) {
     { data: { attributes: { name, ...(mode ? { "execution-mode": mode } : {}) } } });
   return (await attributes(response, 201)).id;
 }
+
+test("migration workspace metadata is preserved and unsupported settings fail", async () => {
+  const path = "/api/v1/organizations/default/workspaces";
+  const post = attrs => request(path, "POST", { data: { attributes: attrs } });
+  const ws = await attributes(await post({name: "migration-metadata", "execution-mode": "local", "engine-version": "1.12.4", "auto-apply-mode": "never", labels: {}}), 201);
+  assert.equal(ws.attributes["engine-version"], "1.12.4");
+  const read = await attributes(await request("/api/v1/workspaces/" + ws.id), 200);
+  assert.equal(read.attributes["terraform-version"], "1.12.4");
+  for (const extra of [{labels: {team: "x"}}, {"auto-apply-mode": "always"}, {"execution-mode": "remote", "engine-version": "1.12.4"}, {"engine-version": "1.2.3", "terraform-version": "1.2.4"}]) {
+    assert.equal((await post({name: "unsupported-migration", ...extra})).status, 422);
+  }
+  assert.equal((await request("/api/v1/workspaces/" + ws.id, "PATCH", {data: {attributes: {"execution-mode": "remote"}}})).status, 422);
+  assert.equal((await attributes(await request("/api/v1/workspaces/" + ws.id), 200)).attributes["engine-version"], "1.12.4");
+});
 
 async function workspaceToken(id) {
   return (await attributes(await request("/api/v1/workspaces/" + id + "/tokens", "POST"), 201)).token;
