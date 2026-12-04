@@ -33,3 +33,5 @@ Set `TERRAPOD_OPENSSL_BIN` to a compatible OpenSSL executable when the system `o
 ## Native source fixture
 
 Use the [native upstream fixture](NATIVE-FIXTURE.md) when the Docker daemon has insufficient storage. Export `TERRAPOD_NATIVE_FIXTURE_ROOT` to select it. The normal capture and compare commands stay the same. The stock OpenTofu Docker client still needs an already cached immutable image.
+
+For local-provider sign-in, PKCE callback, workspace navigation, and live events in the actual pinned Next.js app, use the [browser fixture](BROWSER-FIXTURE.md).
