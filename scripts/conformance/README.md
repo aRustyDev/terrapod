@@ -26,6 +26,8 @@ For the pinned WebUI proxy cases, set `TERRAPOD_BFF_SOURCE_DIR` to the clean bet
 
 Set `TERRAPOD_FIXTURE_LISTENER_CA=1` for the local candidate listener join and heartbeat cases. This builds the candidate Go CA and creates a disposable signer and certificate. The source fixture has its own CA. Job execution and interruption recovery require a separate disposable Linux pool.
 
+Use the [private managed fixture contract](MANAGED-FIXTURE.md) for the stock Linux OpenTofu client, unchanged listener Job execution, and interrupted apply. Its independently recorded results are in the [managed receipt](receipts/beta7-managed-local.json).
+
 To include stock OpenTofu 1.12.4 discovery and init, pre-download the official `ghcr.io/opentofu/opentofu` image by verified digest. Set `TERRAPOD_TOFU_IMAGE` to its immutable reference for both commands. The fixture creates an isolated TLS bridge and a workspace. See [OpenTofu client adapter](TOFU-ADAPTER.md).
 
 Set `TERRAPOD_OPENSSL_BIN` to a compatible OpenSSL executable when the system `openssl` lacks Ed25519 or certificate extensions.
